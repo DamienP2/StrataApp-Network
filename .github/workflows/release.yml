@@ -1,4 +1,4 @@
-# Archive du plugin (interface + serveur), fiche release.json et SHA256SUMS ; publiée avec une version ou un tag v*.
+# Archive de Strata Network (interface + serveur + logo), fiche release.json et SHA256SUMS ; publiée avec une version ou un tag v*.
 name: Release
 
 on:
