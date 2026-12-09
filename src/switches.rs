@@ -1,0 +1,757 @@
+//! Les switchs Cisco Nexus surveillés en SSH : leur fiche (switches.json), leurs identifiants
+//! (secrets.json, 0600, jamais renvoyés au navigateur), et leur relève toutes les 10 s, chacun à
+//! son rythme, sans bloquer les autres ni l'interface.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, RwLock},
+    time::Duration,
+};
+
+use crate::{
+    demo::World,
+    inventory::Net,
+    nxos::{self, Group, MacEntry, Neighbor, Ptp, Version},
+    ssh::{self, Login, Ssh},
+    store,
+};
+
+/// La relève : toutes les 10 s.
+pub const PERIOD: Duration = Duration::from_secs(10);
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Spine,
+    #[default]
+    Leaf,
+    Access,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SwitchDef {
+    pub id: String,
+    pub name: String,
+    /// L'adresse SSH (IP ou nom).
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub net: Net,
+    pub role: Role,
+}
+
+impl Default for SwitchDef {
+    fn default() -> Self {
+        SwitchDef {
+            id: String::new(),
+            name: String::new(),
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            net: Net::A,
+            role: Role::Leaf,
+        }
+    }
+}
+
+/// Les identifiants d'un switch.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Secret {
+    pub password: String,
+    pub key: String,
+    /// L'empreinte de la clé du switch, retenue à la première connexion.
+    pub hostkey: String,
+}
+
+impl Secret {
+    pub fn is_empty(&self) -> bool {
+        self.password.is_empty() && self.key.is_empty()
+    }
+}
+
+/// Un port en façade.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Port {
+    pub name: String,
+    /// up, down (lien coupé), off (coupé par l'administrateur), warn, err.
+    pub state: String,
+    pub up: bool,
+    pub admin_up: bool,
+    pub speed: u64,
+    pub in_bps: u64,
+    pub out_bps: u64,
+    pub errors: u64,
+    /// Les erreurs des 5 dernières minutes.
+    pub recent: u64,
+    pub desc: String,
+    pub vlan: String,
+    pub mtu: u32,
+    pub ptp: String,
+    pub groups: u32,
+}
+
+impl Port {
+    /// La charge : le plus chargé des deux sens, en % du lien.
+    pub fn load(&self) -> f64 {
+        if self.speed == 0 {
+            0.0
+        } else {
+            self.in_bps.max(self.out_bps) as f64 / self.speed as f64 * 100.0
+        }
+    }
+}
+
+/// Un événement du journal d'un switch (le texte est fait par l'interface).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub at: u64,
+    pub port: String,
+    /// up, down, errors, ptp, gm, lost, back, shut, noshut.
+    pub kind: String,
+    pub value: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SwState {
+    /// La dernière relève (ms ; 0 : jamais).
+    pub at: u64,
+    pub reachable: bool,
+    pub error: String,
+    pub version: Version,
+    pub ports: Vec<Port>,
+    pub groups: Vec<Group>,
+    pub ptp: Ptp,
+    pub lldp: Vec<Neighbor>,
+    pub macs: Vec<MacEntry>,
+    pub cpu: Option<f64>,
+    pub mem: Option<f64>,
+    pub temp: Option<f64>,
+    pub log: VecDeque<Event>,
+    /// Les débits de chaque port (instant, entrée, sortie), la dernière heure.
+    #[serde(skip)]
+    pub hist: HashMap<String, VecDeque<(u64, u64, u64)>>,
+    #[serde(skip)]
+    errs: HashMap<String, VecDeque<(u64, u64)>>,
+    #[serde(skip)]
+    told: HashMap<String, u64>,
+}
+
+impl SwState {
+    /// ok, warn (des ports en alerte), bad (injoignable), off (pas encore relevé).
+    pub fn tone(&self) -> &'static str {
+        if self.at == 0 {
+            "off"
+        } else if !self.reachable {
+            "bad"
+        } else if self
+            .ports
+            .iter()
+            .any(|p| p.state == "err" || p.state == "warn")
+        {
+            "warn"
+        } else {
+            "ok"
+        }
+    }
+
+    fn push(&mut self, e: Event) {
+        self.log.push_front(e);
+        self.log.truncate(200);
+    }
+}
+
+/// Une sortie de commande lue en JSON (NX-OS écrit parfois une ligne avant).
+pub fn json_of(text: &str) -> Option<Value> {
+    let i = text.find('{')?;
+    serde_json::from_str(text[i..].trim()).ok()
+}
+
+fn port_index(name: &str) -> (u32, u32, u32) {
+    let digits: Vec<u32> = name
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    (
+        digits.first().copied().unwrap_or(0),
+        digits.get(1).copied().unwrap_or(0),
+        digits.get(2).copied().unwrap_or(0),
+    )
+}
+
+/// Une relève : les sorties des commandes (`nxos::COMMANDS`, `Value::Null` pour une commande
+/// refusée) assemblées avec l'état précédent (le journal, l'historique, les erreurs récentes).
+pub fn assemble(out: &HashMap<&str, Value>, prev: &SwState, now: u64) -> SwState {
+    let null = Value::Null;
+    let get = |c: &str| out.get(c).unwrap_or(&null);
+    let mut st = SwState {
+        at: now,
+        reachable: true,
+        version: nxos::version(get("show version")),
+        log: prev.log.clone(),
+        hist: prev.hist.clone(),
+        errs: prev.errs.clone(),
+        told: prev.told.clone(),
+        ..SwState::default()
+    };
+    if prev.at > 0 && !prev.reachable {
+        st.push(Event {
+            at: now,
+            port: String::new(),
+            kind: "back".into(),
+            value: String::new(),
+        });
+    }
+    let status: HashMap<String, nxos::Status> = nxos::status(get("show interface status"))
+        .into_iter()
+        .map(|s| (s.name.clone(), s))
+        .collect();
+    let counters: HashMap<String, u64> = nxos::errors(get("show interface counters errors"))
+        .into_iter()
+        .collect();
+    let mut groups = nxos::groups(get("show ip igmp snooping groups"));
+    nxos::merge_routes(&mut groups, nxos::groups(get("show ip mroute")));
+    let ptp_ports: HashMap<String, String> =
+        nxos::ptp_ports(get("show ptp brief")).into_iter().collect();
+    let mut ports: Vec<Port> = nxos::interfaces(get("show interface"))
+        .into_iter()
+        .filter(|i| i.name.starts_with("Eth"))
+        .map(|i| {
+            let s = status.get(&i.name);
+            let errors = counters
+                .get(&i.name)
+                .copied()
+                .unwrap_or(0)
+                .max(i.errors)
+                .max(i.crc);
+            Port {
+                state: String::new(),
+                up: i.up,
+                admin_up: i.admin_up && s.is_none_or(|s| s.state != "disabled"),
+                speed: i.speed,
+                in_bps: i.in_bps,
+                out_bps: i.out_bps,
+                errors,
+                recent: 0,
+                desc: i.desc,
+                vlan: s.map(|s| s.vlan.clone()).unwrap_or_default(),
+                mtu: i.mtu,
+                ptp: ptp_ports.get(&i.name).cloned().unwrap_or_default(),
+                groups: groups.iter().filter(|g| g.ports.contains(&i.name)).count() as u32,
+                name: i.name,
+            }
+        })
+        .collect();
+    ports.sort_by_key(|p| port_index(&p.name));
+    let before: HashMap<&str, &Port> = prev.ports.iter().map(|p| (p.name.as_str(), p)).collect();
+    let mut events = Vec::new();
+    for p in &mut ports {
+        // Les erreurs des 5 dernières minutes (un compteur remis à zéro repart de là).
+        let e = st.errs.entry(p.name.clone()).or_default();
+        if e.back().is_some_and(|(_, v)| *v > p.errors) {
+            e.clear();
+        }
+        e.push_back((now, p.errors));
+        while e.len() > 1
+            && e.front()
+                .is_some_and(|(t, _)| now.saturating_sub(*t) > 300_000)
+        {
+            e.pop_front();
+        }
+        p.recent = p.errors - e.front().map_or(p.errors, |(_, v)| *v);
+        let h = st.hist.entry(p.name.clone()).or_default();
+        h.push_back((now, p.in_bps, p.out_bps));
+        while h.len() > 360 {
+            h.pop_front();
+        }
+        p.state = if !p.admin_up {
+            "off"
+        } else if !p.up {
+            "down"
+        } else if p.recent > 100 {
+            "err"
+        } else if p.recent > 0 || p.load() > 90.0 {
+            "warn"
+        } else {
+            "up"
+        }
+        .into();
+        if let Some(b) = before.get(p.name.as_str()) {
+            if b.up != p.up && p.admin_up && b.admin_up {
+                events.push(Event {
+                    at: now,
+                    port: p.name.clone(),
+                    kind: if p.up { "up" } else { "down" }.into(),
+                    value: String::new(),
+                });
+            }
+            let grew = p.errors.saturating_sub(b.errors);
+            if grew > 0 && now.saturating_sub(*st.told.get(&p.name).unwrap_or(&0)) > 300_000 {
+                let per_min = grew as f64 * 60_000.0 / now.saturating_sub(prev.at).max(1) as f64;
+                events.push(Event {
+                    at: now,
+                    port: p.name.clone(),
+                    kind: "errors".into(),
+                    value: format!("{}", per_min.round() as u64),
+                });
+                st.told.insert(p.name.clone(), now);
+            }
+            if !b.ptp.is_empty() && !p.ptp.is_empty() && b.ptp != p.ptp {
+                events.push(Event {
+                    at: now,
+                    port: p.name.clone(),
+                    kind: "ptp".into(),
+                    value: p.ptp.clone(),
+                });
+            }
+        }
+    }
+    st.ports = ports;
+    st.groups = groups;
+    st.ptp = nxos::ptp(
+        get("show ptp clock"),
+        get("show ptp parent"),
+        nxos::ptp_ports(get("show ptp brief")),
+    );
+    if !prev.ptp.grandmaster.is_empty()
+        && !st.ptp.grandmaster.is_empty()
+        && prev.ptp.grandmaster != st.ptp.grandmaster
+    {
+        events.push(Event {
+            at: now,
+            port: String::new(),
+            kind: "gm".into(),
+            value: st.ptp.grandmaster.clone(),
+        });
+    }
+    st.lldp = nxos::lldp(get("show lldp neighbors detail"));
+    st.macs = nxos::macs(get("show mac address-table"));
+    (st.cpu, st.mem) = nxos::resources(get("show system resources"));
+    st.temp = nxos::temperature(get("show environment temperature"));
+    for e in events {
+        st.push(e);
+    }
+    st
+}
+
+/// Le lien vers un switch : SSH, ou le switch simulé (démo).
+pub enum Link {
+    Ssh(Ssh),
+    Demo(Arc<World>, String),
+}
+
+impl Link {
+    async fn run(&self, cmd: &str) -> Result<String, String> {
+        match self {
+            Link::Ssh(s) => s.run(cmd).await,
+            Link::Demo(w, id) => w.run(id, cmd),
+        }
+    }
+
+    fn closed(&self) -> bool {
+        match self {
+            Link::Ssh(s) => s.closed(),
+            Link::Demo(..) => false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Saved {
+    switches: Vec<SwitchDef>,
+}
+
+pub struct Switches {
+    dir: PathBuf,
+    pub defs: RwLock<Vec<SwitchDef>>,
+    secrets: Mutex<BTreeMap<String, Secret>>,
+    pub states: RwLock<HashMap<String, SwState>>,
+    links: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Link>>>>>,
+    busy: Mutex<HashSet<String>>,
+    pub demo: Option<Arc<World>>,
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl Switches {
+    pub fn load(dir: &Path, demo: Option<Arc<World>>) -> Switches {
+        let saved: Saved = std::fs::read(dir.join("switches.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let secrets: BTreeMap<String, Secret> = std::fs::read(dir.join("secrets.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Switches {
+            dir: dir.to_path_buf(),
+            defs: RwLock::new(saved.switches),
+            secrets: Mutex::new(secrets),
+            states: RwLock::new(HashMap::new()),
+            links: Mutex::new(HashMap::new()),
+            busy: Mutex::new(HashSet::new()),
+            demo,
+        }
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let s = Saved {
+            switches: self.defs.read().unwrap().clone(),
+        };
+        store::write_json(&self.dir.join("switches.json"), &s, false)?;
+        store::write_json(
+            &self.dir.join("secrets.json"),
+            &*self.secrets.lock().unwrap(),
+            true,
+        )
+    }
+
+    pub fn has_secret(&self, id: &str) -> bool {
+        self.demo.is_some()
+            || self
+                .secrets
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|s| !s.is_empty())
+    }
+
+    /// Enregistre une fiche ; `secret` vide : les identifiants d'avant sont gardés.
+    pub fn put(&self, def: SwitchDef, secret: Option<Secret>) -> std::io::Result<()> {
+        {
+            let mut defs = self.defs.write().unwrap();
+            let moved = match defs.iter_mut().find(|d| d.id == def.id) {
+                Some(d) => {
+                    let moved = d.host != def.host || d.port != def.port || d.user != def.user;
+                    *d = def.clone();
+                    moved
+                }
+                None => {
+                    defs.push(def.clone());
+                    true
+                }
+            };
+            let mut secrets = self.secrets.lock().unwrap();
+            let e = secrets.entry(def.id.clone()).or_default();
+            if moved {
+                // Un autre switch : sa clé sera retenue de nouveau.
+                e.hostkey.clear();
+            }
+            if let Some(s) = secret.filter(|s| !s.is_empty()) {
+                e.password = s.password;
+                e.key = s.key;
+            }
+        }
+        self.links.lock().unwrap().remove(&def.id);
+        self.save()
+    }
+
+    pub fn remove(&self, id: &str) -> std::io::Result<bool> {
+        let had = {
+            let mut defs = self.defs.write().unwrap();
+            let n = defs.len();
+            defs.retain(|d| d.id != id);
+            n != defs.len()
+        };
+        self.secrets.lock().unwrap().remove(id);
+        self.states.write().unwrap().remove(id);
+        self.links.lock().unwrap().remove(id);
+        self.save()?;
+        Ok(had)
+    }
+
+    fn login(&self, def: &SwitchDef) -> Login {
+        let s = self
+            .secrets
+            .lock()
+            .unwrap()
+            .get(&def.id)
+            .cloned()
+            .unwrap_or_default();
+        Login {
+            host: def.host.clone(),
+            port: def.port,
+            user: def.user.clone(),
+            password: s.password,
+            key: s.key,
+            hostkey: s.hostkey,
+        }
+    }
+
+    /// Le lien d'un switch, ouvert au besoin.
+    async fn link(&self, def: &SwitchDef) -> Result<Arc<tokio::sync::Mutex<Option<Link>>>, String> {
+        let slot = self
+            .links
+            .lock()
+            .unwrap()
+            .entry(def.id.clone())
+            .or_default()
+            .clone();
+        {
+            let mut l = slot.lock().await;
+            if l.as_ref().is_some_and(|l| l.closed()) {
+                *l = None;
+            }
+            if l.is_none() {
+                if let Some(w) = &self.demo {
+                    *l = Some(Link::Demo(w.clone(), def.id.clone()));
+                } else {
+                    let login = self.login(def);
+                    if login.user.is_empty() {
+                        return Err("no credentials".into());
+                    }
+                    let s = ssh::connect(&login).await?;
+                    if login.hostkey.is_empty() {
+                        if let Some(x) = self.secrets.lock().unwrap().get_mut(&def.id) {
+                            x.hostkey = s.hostkey.clone();
+                        }
+                        let _ = self.save();
+                    }
+                    *l = Some(Link::Ssh(s));
+                }
+            }
+        }
+        Ok(slot)
+    }
+
+    /// Relève un switch.
+    pub async fn poll(&self, def: SwitchDef) {
+        let now = now_ms();
+        let result = async {
+            let slot = self.link(&def).await?;
+            let l = slot.lock().await;
+            let link = l.as_ref().ok_or("no link")?;
+            let mut out: HashMap<&str, Value> = HashMap::new();
+            for cmd in nxos::COMMANDS {
+                match link.run(&format!("{cmd} | json")).await {
+                    Ok(text) => {
+                        out.insert(cmd, json_of(&text).unwrap_or(Value::Null));
+                    }
+                    Err(e) if cmd == "show version" => return Err(e),
+                    Err(e) => {
+                        if link.closed() {
+                            return Err(e);
+                        }
+                        out.insert(cmd, Value::Null);
+                    }
+                }
+            }
+            if out.get("show version").is_none_or(|v| v.is_null()) {
+                return Err("no answer to show version".to_string());
+            }
+            Ok::<_, String>(out)
+        }
+        .await;
+        let mut states = self.states.write().unwrap();
+        let prev = states.remove(&def.id).unwrap_or_default();
+        let st = match result {
+            Ok(out) => assemble(&out, &prev, now),
+            Err(e) => {
+                if !e.is_empty() {
+                    tracing::warn!("WARN switch {} ({}): {e}", def.name, def.host);
+                }
+                self.links.lock().unwrap().remove(&def.id);
+                let mut st = prev;
+                if st.reachable || st.at == 0 {
+                    st.push(Event {
+                        at: now,
+                        port: String::new(),
+                        kind: "lost".into(),
+                        value: e.clone(),
+                    });
+                }
+                st.at = now;
+                st.reachable = false;
+                st.error = e;
+                st
+            }
+        };
+        states.insert(def.id.clone(), st);
+    }
+
+    /// La relève de tous les switchs, toutes les 10 s ; un switch encore en cours est laissé.
+    pub async fn run(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(PERIOD);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let defs = self.defs.read().unwrap().clone();
+            for def in defs {
+                if !self.busy.lock().unwrap().insert(def.id.clone()) {
+                    continue;
+                }
+                let me = self.clone();
+                tokio::spawn(async move {
+                    let id = def.id.clone();
+                    me.poll(def).await;
+                    me.busy.lock().unwrap().remove(&id);
+                });
+            }
+        }
+    }
+
+    /// Coupe ou rallume un port.
+    pub async fn set_port(&self, id: &str, port: &str, on: bool) -> Result<(), String> {
+        let def = self
+            .defs
+            .read()
+            .unwrap()
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .ok_or("no such switch")?;
+        if !port.starts_with("Eth") || !port[3..].chars().all(|c| c.is_ascii_digit() || c == '/') {
+            return Err("no such port".into());
+        }
+        let slot = self.link(&def).await?;
+        let l = slot.lock().await;
+        let link = l.as_ref().ok_or("no link")?;
+        let cmd = format!(
+            "configure terminal ; interface ethernet{} ; {}",
+            &port[3..],
+            if on { "no shutdown" } else { "shutdown" }
+        );
+        let out = link.run(&cmd).await?;
+        if out.contains("% ") {
+            return Err(out.trim().to_string());
+        }
+        drop(l);
+        let mut states = self.states.write().unwrap();
+        if let Some(st) = states.get_mut(id) {
+            st.push(Event {
+                at: now_ms(),
+                port: port.to_string(),
+                kind: if on { "noshut" } else { "shut" }.into(),
+                value: String::new(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Essaie une fiche (sans l'enregistrer) : le modèle et la version, ou l'erreur.
+    pub async fn test(&self, def: &SwitchDef, secret: Option<Secret>) -> Result<Version, String> {
+        if let Some(w) = &self.demo {
+            let id = self
+                .defs
+                .read()
+                .unwrap()
+                .iter()
+                .find(|d| d.host == def.host)
+                .map(|d| d.id.clone())
+                .unwrap_or_default();
+            let v = json_of(&w.run(&id, "show version | json")?).ok_or("not NX-OS")?;
+            return Ok(nxos::version(&v));
+        }
+        let mut login = self.login(def);
+        login.host = def.host.clone();
+        login.port = def.port;
+        login.user = def.user.clone();
+        if let Some(s) = secret.filter(|s| !s.is_empty()) {
+            login.password = s.password;
+            login.key = s.key;
+        }
+        let known = self
+            .defs
+            .read()
+            .unwrap()
+            .iter()
+            .any(|d| d.id == def.id && d.host == def.host && d.port == def.port);
+        if !known {
+            login.hostkey.clear();
+        }
+        let s = ssh::connect(&login).await?;
+        let out = s.run("show version | json").await;
+        s.close().await;
+        let v = json_of(&out?).ok_or("not NX-OS (no JSON output)")?;
+        let ver = nxos::version(&v);
+        if ver.os.is_empty() && ver.model.is_empty() {
+            return Err("not NX-OS".into());
+        }
+        Ok(ver)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fx() -> HashMap<&'static str, Value> {
+        let read = |f: &str| -> Value {
+            serde_json::from_str(
+                &std::fs::read_to_string(format!("tests/fixtures/{f}.json")).unwrap(),
+            )
+            .unwrap()
+        };
+        let mut m = HashMap::new();
+        for c in nxos::COMMANDS {
+            let f = c.replace([' ', '-'], "_");
+            m.insert(c, read(&f));
+        }
+        m
+    }
+
+    #[test]
+    fn a_poll() {
+        let out = fx();
+        let st = assemble(&out, &SwState::default(), 1_000_000);
+        assert_eq!(st.version.model, "Nexus 93180YC-FX3");
+        assert_eq!(
+            st.ports.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["Eth1/1", "Eth1/9", "Eth1/20", "Eth1/49"]
+        );
+        let p = |n: &str| st.ports.iter().find(|p| p.name == n).unwrap().clone();
+        assert_eq!(
+            (
+                p("Eth1/1").state.as_str(),
+                p("Eth1/1").vlan.as_str(),
+                p("Eth1/1").ptp.as_str(),
+                p("Eth1/1").groups
+            ),
+            ("up", "110", "Master", 3)
+        );
+        assert_eq!(p("Eth1/20").state, "off");
+        assert_eq!(p("Eth1/49").ptp, "Slave");
+        assert_eq!(st.groups.len(), 4);
+        assert_eq!(st.tone(), "ok");
+        assert_eq!(st.temp, Some(41.0));
+        // Dix secondes plus tard : des erreurs CRC en plus sur Eth1/9, Eth1/1 tombé.
+        let mut out2 = out.clone();
+        let iface = out2.get_mut("show interface").unwrap();
+        iface["TABLE_interface"]["ROW_interface"][1]["eth_crc"] = "1600".into();
+        iface["TABLE_interface"]["ROW_interface"][0]["state"] = "down".into();
+        let st2 = assemble(&out2, &st, 1_010_000);
+        let p2 = |n: &str| st2.ports.iter().find(|p| p.name == n).unwrap().clone();
+        assert_eq!(
+            (p2("Eth1/9").state.as_str(), p2("Eth1/9").recent),
+            ("err", 316)
+        );
+        assert_eq!(p2("Eth1/1").state, "down");
+        assert_eq!(st2.tone(), "warn");
+        let kinds: Vec<(&str, &str, &str)> = st2
+            .log
+            .iter()
+            .map(|e| (e.kind.as_str(), e.port.as_str(), e.value.as_str()))
+            .collect();
+        assert!(kinds.contains(&("down", "Eth1/1", "")));
+        assert!(kinds.contains(&("errors", "Eth1/9", "1896")));
+        assert_eq!(st2.hist["Eth1/9"].len(), 2);
+    }
+
+    #[test]
+    fn json_with_banner() {
+        assert_eq!(json_of("\n{\"a\": 1}\n").unwrap()["a"], 1);
+        assert!(json_of("% Invalid command at '^' marker.").is_none());
+        assert!(port_index("Eth1/10") > port_index("Eth1/9"));
+    }
+}

@@ -1,0 +1,1127 @@
+//! Le mode démo (`STRATA_NETWORK_DEMO=1`) : une régie simulée — ses équipements, ses trois
+//! réseaux, deux spines, deux leaves et un switch de gestion Nexus qui répondent aux mêmes
+//! commandes NX-OS (`| json`) qu'un vrai switch, lues par les mêmes parseurs.
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::Ipv4Addr,
+    sync::Mutex,
+    time::Instant,
+};
+
+use crate::{
+    inventory::{Device, Iface, Inventory, Net, Seen},
+    multicast::{self, Run},
+    scan::NetInfo,
+    switches::{now_ms, Role, SwitchDef},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum St {
+    /// En ligne, enregistré.
+    On,
+    /// Hors ligne depuis deux heures.
+    Off,
+    /// Déclaré à la main, jamais vu.
+    Never,
+    /// Vu, jamais enregistré.
+    New,
+}
+
+struct D {
+    name: &'static str,
+    kind: &'static str,
+    /// La MAC de gestion ; Média A et B : +1, +2.
+    mac: &'static str,
+    host: u8,
+    id: u32,
+    runs: &'static [(u8, u32)],
+    nets: &'static str,
+    st: St,
+}
+
+const DEVICES: &[D] = &[
+    D {
+        name: "Strata strata-01",
+        kind: "srv",
+        mac: "3c:ec:ef:10:22:01",
+        host: 10,
+        id: 1,
+        runs: &[(20, 4), (30, 8), (40, 2)],
+        nets: "gab",
+        st: St::On,
+    },
+    D {
+        name: "Spine A",
+        kind: "sw",
+        mac: "00:3a:9c:21:00:01",
+        host: 2,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::On,
+    },
+    D {
+        name: "Spine B",
+        kind: "sw",
+        mac: "00:3a:9c:21:00:02",
+        host: 3,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::On,
+    },
+    D {
+        name: "Leaf A1",
+        kind: "sw",
+        mac: "00:3a:9c:21:01:01",
+        host: 4,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::On,
+    },
+    D {
+        name: "Leaf B1",
+        kind: "sw",
+        mac: "00:3a:9c:21:01:02",
+        host: 5,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::On,
+    },
+    D {
+        name: "Gestion",
+        kind: "sw",
+        mac: "00:3a:9c:21:02:01",
+        host: 1,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::On,
+    },
+    D {
+        name: "Grandmaster PTP",
+        kind: "clk",
+        mac: "ec:46:70:00:1a:2b",
+        host: 6,
+        id: 0,
+        runs: &[],
+        nets: "gab",
+        st: St::On,
+    },
+    D {
+        name: "CAM 1 Plateau",
+        kind: "cam",
+        mac: "08:00:46:a1:01:11",
+        host: 31,
+        id: 23,
+        runs: &[(20, 1), (30, 2), (40, 1)],
+        nets: "gab",
+        st: St::On,
+    },
+    D {
+        name: "CAM 2 Plateau",
+        kind: "cam",
+        mac: "08:00:46:a1:01:21",
+        host: 32,
+        id: 24,
+        runs: &[(20, 1), (30, 2), (40, 1)],
+        nets: "gab",
+        st: St::On,
+    },
+    D {
+        name: "CAM 3 Plateau",
+        kind: "cam",
+        mac: "08:00:46:a1:01:31",
+        host: 33,
+        id: 25,
+        runs: &[(20, 1), (30, 2), (40, 1)],
+        nets: "gab",
+        st: St::Off,
+    },
+    D {
+        name: "Mélangeur",
+        kind: "mix",
+        mac: "00:0f:9b:44:10:02",
+        host: 40,
+        id: 30,
+        runs: &[(20, 6), (30, 300), (40, 2)],
+        nets: "gab",
+        st: St::On,
+    },
+    D {
+        name: "Console son",
+        kind: "aud",
+        mac: "00:0b:72:30:aa:10",
+        host: 50,
+        id: 40,
+        runs: &[(30, 64), (31, 4)],
+        nets: "gab",
+        st: St::On,
+    },
+    D {
+        name: "Stagebox 1",
+        kind: "aud",
+        mac: "00:1d:c1:0a:33:21",
+        host: 51,
+        id: 41,
+        runs: &[(30, 8)],
+        nets: "ga",
+        st: St::On,
+    },
+    D {
+        name: "Multiviewer",
+        kind: "mon",
+        mac: "00:0b:72:30:bb:02",
+        host: 60,
+        id: 50,
+        runs: &[],
+        nets: "gab",
+        st: St::On,
+    },
+    D {
+        name: "Intercom",
+        kind: "aud",
+        mac: "00:21:7e:10:20:30",
+        host: 70,
+        id: 60,
+        runs: &[(30, 16)],
+        nets: "gab",
+        st: St::On,
+    },
+    D {
+        name: "",
+        kind: "q",
+        mac: "08:00:46:a1:01:91",
+        host: 118,
+        id: 0,
+        runs: &[],
+        nets: "gab",
+        st: St::New,
+    },
+    D {
+        name: "",
+        kind: "q",
+        mac: "7c:2e:0d:11:4e:02",
+        host: 121,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::New,
+    },
+    D {
+        name: "",
+        kind: "q",
+        mac: "00:02:c5:aa:12:aa",
+        host: 124,
+        id: 0,
+        runs: &[],
+        nets: "ga",
+        st: St::New,
+    },
+    D {
+        name: "Encodeur Lyon",
+        kind: "srv",
+        mac: "00:1c:ea:20:10:09",
+        host: 80,
+        id: 70,
+        runs: &[(22, 1), (30, 1)],
+        nets: "gab",
+        st: St::On,
+    },
+    D {
+        name: "Graphics 1",
+        kind: "srv",
+        mac: "3c:ec:ef:10:22:07",
+        host: 11,
+        id: 2,
+        runs: &[(20, 2), (30, 2)],
+        nets: "gab",
+        st: St::On,
+    },
+    D {
+        name: "Retour antenne",
+        kind: "mon",
+        mac: "00:0c:17:40:22:01",
+        host: 90,
+        id: 80,
+        runs: &[],
+        nets: "gab",
+        st: St::Off,
+    },
+    D {
+        name: "Frame sync",
+        kind: "srv",
+        mac: "00:02:c5:19:00:44",
+        host: 95,
+        id: 85,
+        runs: &[],
+        nets: "g",
+        st: St::Off,
+    },
+    D {
+        name: "CAM 4 Plateau",
+        kind: "cam",
+        mac: "",
+        host: 34,
+        id: 26,
+        runs: &[],
+        nets: "gab",
+        st: St::Never,
+    },
+    D {
+        name: "Poste réalisateur",
+        kind: "pc",
+        mac: "18:66:da:31:02:10",
+        host: 150,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::On,
+    },
+    D {
+        name: "Poste son",
+        kind: "pc",
+        mac: "a4:83:e7:10:33:02",
+        host: 151,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::On,
+    },
+    D {
+        name: "Stockage MAM",
+        kind: "nas",
+        mac: "00:11:32:aa:20:01",
+        host: 200,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::On,
+    },
+    D {
+        name: "Wi-Fi régie",
+        kind: "ap",
+        mac: "74:83:c2:10:44:01",
+        host: 210,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::On,
+    },
+    D {
+        name: "Imprimante",
+        kind: "prt",
+        mac: "",
+        host: 220,
+        id: 0,
+        runs: &[],
+        nets: "g",
+        st: St::Never,
+    },
+];
+
+/// L'encodeur est vu en Média A sur l'adresse de CAM 1 : un conflit.
+const ENCODER_A: &str = "192.168.10.31";
+
+fn prefix(n: Net) -> &'static str {
+    match n {
+        Net::G => "10.0.0",
+        Net::A => "192.168.10",
+        Net::B => "192.168.20",
+    }
+}
+
+fn mac_plus(mac: &str, k: u64) -> String {
+    let v = u64::from_str_radix(&mac.replace(':', ""), 16).unwrap_or(0) + k;
+    let h = format!("{v:012x}");
+    (0..6)
+        .map(|i| &h[i * 2..i * 2 + 2])
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn dotted(mac: &str) -> String {
+    let h = mac.replace(':', "");
+    format!("{}.{}.{}", &h[0..4], &h[4..8], &h[8..12])
+}
+
+impl D {
+    fn nets(&self) -> Vec<Net> {
+        Net::ALL
+            .into_iter()
+            .filter(|n| self.nets.contains(n.key()))
+            .collect()
+    }
+
+    fn mac(&self, n: Net) -> String {
+        if self.mac.is_empty() {
+            return String::new();
+        }
+        mac_plus(
+            self.mac,
+            match n {
+                Net::G => 0,
+                Net::A => 1,
+                Net::B => 2,
+            },
+        )
+    }
+
+    fn ip(&self, n: Net) -> String {
+        if self.name == "Encodeur Lyon" && n == Net::A {
+            return ENCODER_A.into();
+        }
+        format!("{}.{}", prefix(n), self.host)
+    }
+
+    fn online(&self) -> bool {
+        matches!(self.st, St::On | St::New)
+    }
+
+    fn emitter(&self) -> multicast::Emitter {
+        multicast::Emitter {
+            key: self.name.into(),
+            name: self.name.into(),
+            id: self.id,
+            runs: self
+                .runs
+                .iter()
+                .map(|&(part, count)| Run { part, count })
+                .collect(),
+        }
+    }
+}
+
+/// Un port d'un switch simulé : ce qui y est branché.
+#[derive(Clone)]
+enum Plug {
+    /// Un équipement (son indice), sur ce réseau.
+    Dev(usize, Net),
+    /// Un autre switch : (son nom LLDP, son port, son adresse de gestion).
+    Sw(&'static str, String, &'static str),
+    None,
+}
+
+struct Sw {
+    id: &'static str,
+    name: &'static str,
+    hostname: &'static str,
+    host: &'static str,
+    net: Net,
+    role: Role,
+    model: &'static str,
+    /// Le nombre de ports, ceux de 100G à partir de `big`.
+    ports: u32,
+    big: u32,
+    small_speed: u64,
+    plugs: Vec<Plug>,
+}
+
+pub struct World {
+    start: Instant,
+    switches: Vec<Sw>,
+    /// Les ports coupés à la main : (switch, port).
+    shut: Mutex<HashMap<(String, String), bool>>,
+    /// Les groupes vus sur A et B : (adresse, débit, port d'origine de l'émetteur, ses abonnés).
+    groups: BTreeMap<Net, Vec<Group>>,
+}
+
+/// Un groupe simulé : adresse, débit, port de l'émetteur, ses abonnés.
+type Group = (Ipv4Addr, u64, usize, Vec<usize>);
+
+fn group_rate(part: u8) -> u64 {
+    match part {
+        20 => 2_600_000_000,
+        22 => 400_000_000,
+        30 | 31 => 3_000_000,
+        _ => 1_000_000,
+    }
+}
+
+impl World {
+    pub fn new() -> World {
+        let idx = |name: &str| DEVICES.iter().position(|d| d.name == name).unwrap();
+        let mut switches = Vec::new();
+        for (net, side, spine_id, leaf_id) in [
+            (Net::A, "A", "spine-a", "leaf-a1"),
+            (Net::B, "B", "spine-b", "leaf-b1"),
+        ] {
+            let mut leaf = vec![Plug::None; 54];
+            let mut k = 0;
+            for (i, d) in DEVICES.iter().enumerate() {
+                if d.kind == "clk"
+                    || d.kind == "sw"
+                    || !d.nets.contains(net.key())
+                    || d.st == St::Never
+                {
+                    continue;
+                }
+                leaf[k] = Plug::Dev(i, net);
+                k += 1;
+            }
+            let spine_name: &'static str = if side == "A" { "SPINE-A" } else { "SPINE-B" };
+            let leaf_name: &'static str = if side == "A" { "LEAF-A1" } else { "LEAF-B1" };
+            let spine_ip = if side == "A" { "10.0.0.2" } else { "10.0.0.3" };
+            let leaf_ip = if side == "A" { "10.0.0.4" } else { "10.0.0.5" };
+            leaf[48] = Plug::Sw(spine_name, "Eth1/1".into(), spine_ip);
+            leaf[49] = Plug::Sw(spine_name, "Eth1/2".into(), spine_ip);
+            let mut spine = vec![Plug::None; 36];
+            spine[0] = Plug::Sw(leaf_name, "Eth1/49".into(), leaf_ip);
+            spine[1] = Plug::Sw(leaf_name, "Eth1/50".into(), leaf_ip);
+            spine[2] = Plug::Dev(idx("Grandmaster PTP"), net);
+            switches.push(Sw {
+                id: spine_id,
+                name: if side == "A" { "Spine A" } else { "Spine B" },
+                hostname: spine_name,
+                host: spine_ip,
+                net,
+                role: Role::Spine,
+                model: "C9336C-FX2",
+                ports: 36,
+                big: 1,
+                small_speed: 100_000_000_000,
+                plugs: spine,
+            });
+            switches.push(Sw {
+                id: leaf_id,
+                name: if side == "A" { "Leaf A1" } else { "Leaf B1" },
+                hostname: leaf_name,
+                host: leaf_ip,
+                net,
+                role: Role::Leaf,
+                model: "C93180YC-FX3",
+                ports: 54,
+                big: 49,
+                small_speed: 25_000_000_000,
+                plugs: leaf,
+            });
+        }
+        let mut mgmt = vec![Plug::None; 54];
+        let mut k = 0;
+        for (i, d) in DEVICES.iter().enumerate() {
+            if d.st == St::Never || d.name == "Gestion" {
+                continue;
+            }
+            mgmt[k] = match d.name {
+                "Spine A" => Plug::Sw("SPINE-A", "mgmt0".into(), "10.0.0.2"),
+                "Spine B" => Plug::Sw("SPINE-B", "mgmt0".into(), "10.0.0.3"),
+                "Leaf A1" => Plug::Sw("LEAF-A1", "mgmt0".into(), "10.0.0.4"),
+                "Leaf B1" => Plug::Sw("LEAF-B1", "mgmt0".into(), "10.0.0.5"),
+                _ => Plug::Dev(i, Net::G),
+            };
+            k += 1;
+        }
+        switches.push(Sw {
+            id: "gestion",
+            name: "Gestion",
+            hostname: "MGMT-1",
+            host: "10.0.0.1",
+            net: Net::G,
+            role: Role::Access,
+            model: "C9348GC-FXP",
+            ports: 54,
+            big: 49,
+            small_speed: 1_000_000_000,
+            plugs: mgmt,
+        });
+        // Les groupes : chaque flux des émetteurs en ligne ; leurs abonnés.
+        let mut groups: BTreeMap<Net, Vec<Group>> = BTreeMap::new();
+        let sub = |names: &[&str]| -> Vec<usize> { names.iter().map(|n| idx(n)).collect() };
+        for net in [Net::A, Net::B] {
+            let mut g = Vec::new();
+            for (i, d) in DEVICES.iter().enumerate() {
+                if !d.online()
+                    || d.id == 0
+                    || !d.nets.contains(net.key())
+                    || d.name == "Encodeur Lyon"
+                {
+                    continue;
+                }
+                for fl in d.emitter().flows() {
+                    let Ok(a) = multicast::address(d.id, fl.part, fl.n) else {
+                        continue;
+                    };
+                    let ip = if net == Net::A { a.a } else { a.b };
+                    let fam = multicast::family(fl.part).unwrap_or(0);
+                    let subs = match (d.kind, fam, fl.n) {
+                        ("cam", 2, _) => sub(&["Strata strata-01", "Mélangeur", "Multiviewer"]),
+                        ("cam", 3, _) => sub(&["Strata strata-01", "Console son"]),
+                        ("mix", 2, n) if n <= 3 => sub(&["Strata strata-01", "Multiviewer"]),
+                        ("mix", 2, _) => sub(&["Strata strata-01"]),
+                        ("mix", 3, n) if n <= 64 => sub(&["Console son"]),
+                        ("srv", 2, 1) => sub(&["Mélangeur", "Multiviewer"]),
+                        ("srv", 2, _) => sub(&["Mélangeur"]),
+                        ("aud", 3, n) if n <= 16 => {
+                            sub(&["Strata strata-01", "Mélangeur", "Intercom"])
+                        }
+                        ("aud", 3, _) => sub(&["Mélangeur"]),
+                        (_, 4, _) => sub(&["Strata strata-01"]),
+                        _ => sub(&["Strata strata-01"]),
+                    };
+                    g.push((ip, group_rate(fl.part), i, subs));
+                }
+            }
+            // Les deux flux de l'encodeur, hors convention.
+            let enc = idx("Encodeur Lyon");
+            let (v, s) = if net == Net::A {
+                ("239.10.2.1", "239.10.2.2")
+            } else {
+                ("239.11.2.1", "239.11.2.2")
+            };
+            g.push((
+                v.parse().unwrap(),
+                group_rate(22),
+                enc,
+                sub(&["Strata strata-01", "Multiviewer"]),
+            ));
+            g.push((
+                s.parse().unwrap(),
+                group_rate(30),
+                enc,
+                sub(&["Strata strata-01"]),
+            ));
+            groups.insert(net, g);
+        }
+        World {
+            start: Instant::now(),
+            switches,
+            shut: Mutex::new(HashMap::new()),
+            groups,
+        }
+    }
+
+    /// Les trois réseaux du serveur simulé.
+    pub fn nets(&self) -> Vec<NetInfo> {
+        let me = &DEVICES[0];
+        [(Net::G, "eno1"), (Net::A, "ens1f0"), (Net::B, "ens1f1")]
+            .into_iter()
+            .map(|(net, iface)| NetInfo {
+                net,
+                iface: iface.into(),
+                ip: me.ip(net).parse().ok(),
+                prefix: 24,
+                mac: me.mac(net),
+            })
+            .collect()
+    }
+
+    /// Les switchs à surveiller.
+    pub fn defs(&self) -> Vec<SwitchDef> {
+        self.switches
+            .iter()
+            .map(|s| SwitchDef {
+                id: s.id.into(),
+                name: s.name.into(),
+                host: s.host.into(),
+                port: 22,
+                user: "strata".into(),
+                net: s.net,
+                role: s.role,
+            })
+            .collect()
+    }
+
+    /// L'inventaire de départ : ce qui a déjà été enregistré.
+    pub fn inventory(&self) -> Inventory {
+        let now = now_ms();
+        let mut inv = Inventory::default();
+        for (i, d) in DEVICES.iter().enumerate() {
+            if d.st == St::New {
+                continue;
+            }
+            let seen = match d.st {
+                St::On => now,
+                St::Off => now - 2 * 3600 * 1000,
+                _ => 0,
+            };
+            let ifs = d
+                .nets()
+                .into_iter()
+                .map(|n| {
+                    let ip = if d.st == St::Never {
+                        String::new()
+                    } else {
+                        d.ip(n)
+                    };
+                    // Le port où il est branché (gardé quand il disparaît).
+                    let at = self
+                        .switches
+                        .iter()
+                        .find_map(|s| {
+                            s.plugs
+                                .iter()
+                                .position(|p| matches!(p, Plug::Dev(x, m) if *x == i && *m == n))
+                                .map(|k| format!("{}:Eth1/{}", s.id, k + 1))
+                        })
+                        .unwrap_or_default();
+                    (
+                        n,
+                        Iface {
+                            mac: d.mac(n),
+                            ip,
+                            want: format!("{}.{}", prefix(n), d.host),
+                            seen,
+                            at,
+                        },
+                    )
+                })
+                .collect();
+            inv.devices.push(Device {
+                id: format!("demo{i}"),
+                name: d.name.into(),
+                kind: d.kind.into(),
+                st2110: d.id > 0 || d.nets.len() > 1,
+                id2110: d.id,
+                manual: d.st == St::Never,
+                known: true,
+                ifs,
+                flows: d
+                    .runs
+                    .iter()
+                    .map(|&(part, count)| Run { part, count })
+                    .collect(),
+                first: now - 30 * 24 * 3600 * 1000,
+                ..Device::default()
+            });
+        }
+        inv.scanned = now;
+        inv
+    }
+
+    /// Ce qu'un scan voit.
+    pub fn scan(&self) -> Vec<Seen> {
+        let mut v = Vec::new();
+        for d in DEVICES.iter().filter(|d| d.online()) {
+            for n in d.nets() {
+                v.push(Seen {
+                    net: n,
+                    ip: d.ip(n).parse().unwrap(),
+                    mac: d.mac(n),
+                });
+            }
+        }
+        v
+    }
+
+    /// Les flux du Core simulé (`/api/hardware/shared`).
+    pub fn shared(&self) -> Value {
+        json!({
+            "network": {
+                "management": {"interface": "eno1", "ip": "10.0.0.10"},
+                "media1": {"interface": "ens1f0", "ip": "192.168.10.10"},
+                "media2": {"interface": "ens1f1", "ip": "192.168.20.10"},
+                "mediaMode": "redundant"
+            },
+            "flows": [
+                {"id": "cam1", "name": "CAM 1", "direction": "input", "essence": "video", "red": "239.21.23.1:20000", "blue": "239.22.23.1:20000"},
+                {"id": "cam1-audio", "name": "CAM 1", "label": "son", "direction": "input", "essence": "audio", "red": "239.31.23.1:30000", "blue": "239.32.23.1:30000"},
+                {"id": "mix", "name": "Mélangeur PGM", "direction": "input", "essence": "video", "red": "239.21.30.1:20000", "blue": "239.22.30.1:20000"},
+                {"id": "pgm", "name": "Programme", "direction": "output", "essence": "video", "red": "239.21.1.1:20000", "blue": "239.22.1.1:20000"},
+                {"id": "lyon", "name": "Lyon", "direction": "input", "essence": "video", "codec": "jpegxs", "red": "239.10.2.1:5004", "blue": "239.11.2.1:5004"},
+                {"id": "lyon-audio", "name": "Lyon", "label": "son", "direction": "input", "essence": "audio", "red": "239.10.2.2:5004", "blue": "239.11.2.2:5004"}
+            ]
+        })
+    }
+
+    fn secs(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+
+    /// Une commande NX-OS sur un switch simulé.
+    pub fn run(&self, id: &str, cmd: &str) -> Result<String, String> {
+        let sw = self
+            .switches
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or("the switch does not answer")?;
+        if cmd.starts_with("configure terminal") {
+            let port = cmd
+                .split(" ; ")
+                .nth(1)
+                .and_then(|x| x.strip_prefix("interface ethernet"))
+                .ok_or("% Invalid command")?;
+            let on = cmd.ends_with("no shutdown");
+            self.shut
+                .lock()
+                .unwrap()
+                .insert((id.to_string(), format!("Eth{port}")), !on);
+            return Ok(String::new());
+        }
+        let c = cmd.trim_end_matches(" | json").trim();
+        let v = match c {
+            "show version" => self.version(sw),
+            "show interface" => self.interfaces(sw),
+            "show interface status" => self.status(sw),
+            "show interface counters errors" => self.errors(sw),
+            "show ip igmp snooping groups" => self.igmp(sw),
+            "show ip mroute" => self.mroute(sw),
+            "show ptp brief" => self.ptp_brief(sw),
+            "show ptp clock" => {
+                json!({"clock-id": format!("00:3a:9c:ff:fe:21:{}", &sw.host[7..].replace('.', "")), "clock-type": "Boundary clock", "domain": "127",
+                "offset-from-master": format!("{}", (-8.0 + 3.0 * (self.secs() / 7.0).sin()).round()), "mean-path-delay": "412"})
+            }
+            "show ptp parent" => {
+                json!({"gm-clock-id": "ec:46:70:ff:fe:00:1a:2b", "parent-clock-id": "ec:46:70:ff:fe:00:1a:2b"})
+            }
+            "show lldp neighbors detail" => self.lldp(sw),
+            "show mac address-table" => self.macs(sw),
+            "show system resources" => {
+                let cpu = 9.0
+                    + (sw.ports % 7) as f64
+                    + 3.0 * (self.secs() / 11.0 + sw.ports as f64).sin();
+                json!({"cpu_state_user": format!("{:.2}", cpu * 0.7), "cpu_state_kernel": format!("{:.2}", cpu * 0.3), "cpu_state_idle": format!("{:.2}", 100.0 - cpu),
+                       "memory_usage_total": "32835340", "memory_usage_used": "13462488"})
+            }
+            "show environment temperature" => json!({"TABLE_tempinfo": {"ROW_tempinfo": [
+                {"tempmod": "1", "sensor": "FRONT", "curtemp": "29", "alarmstatus": "Ok"},
+                {"tempmod": "1", "sensor": "TAH", "curtemp": format!("{}", 38 + sw.ports % 5), "alarmstatus": "Ok"}]}}),
+            _ => return Err(format!("% Invalid command: {c}")),
+        };
+        Ok(v.to_string())
+    }
+
+    fn version(&self, sw: &Sw) -> Value {
+        json!({"chassis_id": format!("Nexus9000 {} Chassis", sw.model), "nxos_ver_str": "10.4(3)", "host_name": sw.hostname,
+               "proc_board_id": format!("FDO25{}", sw.host.replace('.', "")), "kern_uptm_days": 41, "kern_uptm_hrs": 3, "kern_uptm_mins": 12, "kern_uptm_secs": 5})
+    }
+
+    fn port_name(i: usize) -> String {
+        format!("Eth1/{}", i + 1)
+    }
+
+    fn speed(sw: &Sw, i: usize) -> u64 {
+        if i as u32 + 1 >= sw.big {
+            100_000_000_000
+        } else {
+            sw.small_speed
+        }
+    }
+
+    /// L'état d'un port : (lien, administrateur, entrée, sortie, erreurs).
+    fn port(&self, sw: &Sw, i: usize) -> (bool, bool, u64, u64, u64) {
+        let admin = !self
+            .shut
+            .lock()
+            .unwrap()
+            .get(&(sw.id.to_string(), Self::port_name(i)))
+            .copied()
+            .unwrap_or(false);
+        let t = self.secs();
+        let wob = |base: f64, k: f64| (base * (1.0 + 0.04 * (t / 9.0 + k).sin())).max(0.0) as u64;
+        let (up, inb, outb, err) = match &sw.plugs[i] {
+            Plug::None => (false, 0, 0, 0),
+            Plug::Sw(..) => {
+                if sw.net == Net::G {
+                    (true, wob(2.0e6, i as f64), wob(1.0e6, i as f64), 0)
+                } else if sw.role == Role::Leaf {
+                    (
+                        true,
+                        wob(if i == 48 { 87.0e9 } else { 52.0e9 }, i as f64),
+                        wob(41.0e9, i as f64),
+                        0,
+                    )
+                } else {
+                    (
+                        true,
+                        wob(41.0e9, i as f64),
+                        wob(if i == 0 { 87.0e9 } else { 52.0e9 }, i as f64),
+                        0,
+                    )
+                }
+            }
+            Plug::Dev(d, net) => {
+                let dev = &DEVICES[*d];
+                if !dev.online() {
+                    (
+                        false,
+                        0,
+                        0,
+                        if dev.name == "CAM 3 Plateau" { 12 } else { 0 },
+                    )
+                } else if *net == Net::G {
+                    (
+                        true,
+                        wob(4.0e6 + (dev.host as f64) * 1.0e5, i as f64),
+                        wob(2.0e6, i as f64),
+                        0,
+                    )
+                } else {
+                    let groups = &self.groups[net];
+                    let emitted: u64 = groups.iter().filter(|g| g.2 == *d).map(|g| g.1).sum();
+                    let received: u64 =
+                        groups.iter().filter(|g| g.3.contains(d)).map(|g| g.1).sum();
+                    let err = if dev.name == "Intercom" && *net == Net::A {
+                        1284 + (t * 5.0) as u64
+                    } else {
+                        0
+                    };
+                    (
+                        true,
+                        wob(emitted as f64 + 2.0e5, i as f64),
+                        wob(received as f64 + 1.0e5, i as f64 + 1.0),
+                        err,
+                    )
+                }
+            }
+        };
+        (
+            up && admin,
+            admin,
+            if admin { inb } else { 0 },
+            if admin { outb } else { 0 },
+            err,
+        )
+    }
+
+    fn desc(&self, sw: &Sw, i: usize) -> String {
+        match &sw.plugs[i] {
+            Plug::Dev(d, _) => {
+                let n = DEVICES[*d].name;
+                if n.is_empty() {
+                    String::new()
+                } else {
+                    crate::inventory::slug(n)
+                        .to_ascii_uppercase()
+                        .replace('-', "_")
+                }
+            }
+            Plug::Sw(name, port, _) => format!("{name} {port}"),
+            Plug::None => String::new(),
+        }
+    }
+
+    fn interfaces(&self, sw: &Sw) -> Value {
+        let mut rows = Vec::new();
+        for i in 0..sw.ports as usize {
+            let (up, admin, inb, outb, err) = self.port(sw, i);
+            rows.push(json!({
+                "interface": format!("Ethernet1/{}", i + 1), "state": if up { "up" } else { "down" }, "admin_state": if admin { "up" } else { "down" },
+                "desc": self.desc(sw, i), "eth_mtu": "9216", "eth_bw": Self::speed(sw, i) / 1000,
+                "eth_inrate1_bits": inb.to_string(), "eth_outrate1_bits": outb.to_string(),
+                "eth_crc": err.to_string(), "eth_inerr": err.to_string(), "eth_outerr": "0"
+            }));
+        }
+        rows.push(json!({"interface": "mgmt0", "state": "up", "admin_state": "up", "eth_bw": 1_000_000, "eth_ip_addr": sw.host}));
+        json!({"TABLE_interface": {"ROW_interface": rows}})
+    }
+
+    fn vlan(sw: &Sw) -> &'static str {
+        match sw.net {
+            Net::A => "110",
+            Net::B => "120",
+            Net::G => "10",
+        }
+    }
+
+    fn status(&self, sw: &Sw) -> Value {
+        let rows: Vec<Value> = (0..sw.ports as usize)
+            .map(|i| {
+                let (up, admin, ..) = self.port(sw, i);
+                let vlan = if matches!(sw.plugs[i], Plug::Sw(..)) && sw.net != Net::G { "trunk" } else { Self::vlan(sw) };
+                json!({"interface": format!("Ethernet1/{}", i + 1), "name": self.desc(sw, i), "state": if !admin { "disabled" } else if up { "connected" } else { "notconnect" },
+                       "vlan": vlan, "speed": if Self::speed(sw, i) >= 100_000_000_000 { "100G" } else { "25G" }})
+            })
+            .collect();
+        json!({"TABLE_interface": {"ROW_interface": rows}})
+    }
+
+    fn errors(&self, sw: &Sw) -> Value {
+        let rows: Vec<Value> = (0..sw.ports as usize)
+            .map(|i| json!({"interface": format!("Ethernet1/{}", i + 1), "eth_fcs_err": self.port(sw, i).4, "eth_xmit_err": 0, "eth_rcv_err": 0, "eth_align_err": 0}))
+            .collect();
+        json!({"TABLE_interface": {"ROW_interface": rows}})
+    }
+
+    /// Le port d'un équipement sur ce switch.
+    fn port_of(sw: &Sw, d: usize) -> Option<usize> {
+        sw.plugs
+            .iter()
+            .position(|p| matches!(p, Plug::Dev(x, _) if *x == d))
+    }
+
+    /// Les groupes que ce switch voit : (adresse, port d'entrée, ports abonnés, source).
+    fn seen(&self, sw: &Sw) -> Vec<(Ipv4Addr, String, Vec<String>, String)> {
+        let Some(groups) = self.groups.get(&sw.net) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (ip, _, from, subs) in groups {
+            let src = DEVICES[*from].ip(sw.net);
+            match sw.role {
+                Role::Leaf => {
+                    let Some(p) = Self::port_of(sw, *from) else {
+                        continue;
+                    };
+                    let ports: Vec<String> = subs
+                        .iter()
+                        .filter_map(|s| Self::port_of(sw, *s))
+                        .filter(|x| *x != p)
+                        .map(Self::port_name)
+                        .collect();
+                    out.push((*ip, Self::port_name(p), ports, src));
+                }
+                // Le spine voit tout par le leaf ; aucun abonné de son côté.
+                _ => out.push((*ip, "Eth1/1".into(), Vec::new(), src)),
+            }
+        }
+        out
+    }
+
+    fn igmp(&self, sw: &Sw) -> Value {
+        let rows: Vec<Value> = self
+            .seen(sw)
+            .into_iter()
+            .filter(|g| !g.2.is_empty())
+            .map(|(ip, _, ports, src)| {
+                let v3 = ip.octets()[1] < 20;
+                json!({"groupaddr": ip.to_string(), "type": "D", "version": if v3 { "v3" } else { "v2" },
+                       "TABLE_source": {"ROW_source": {"srcaddr": if v3 { src } else { "*".into() },
+                         "TABLE_port": {"ROW_port": ports.iter().map(|p| json!({"port": p})).collect::<Vec<_>>()}}}})
+            })
+            .collect();
+        if rows.is_empty() {
+            return json!({});
+        }
+        json!({"TABLE_vlan": {"ROW_vlan": {"vlanid": Self::vlan(sw).parse::<u32>().unwrap_or(1), "TABLE_group": {"ROW_group": rows}}}})
+    }
+
+    fn mroute(&self, sw: &Sw) -> Value {
+        let rows: Vec<Value> = self
+            .seen(sw)
+            .into_iter()
+            .map(|(ip, iif, ports, src)| {
+                json!({"source-addr": format!("{src}/32"), "group-addr": format!("{ip}/32"), "route-iif": iif.replace("Eth", "Ethernet"),
+                       "TABLE_oif": {"ROW_oif": ports.iter().map(|p| json!({"oif-name": p.replace("Eth", "Ethernet")})).collect::<Vec<_>>()}})
+            })
+            .collect();
+        json!({"TABLE_vrf": {"ROW_vrf": {"vrf-name": "default", "TABLE_one_route": {"ROW_one_route": rows}}}})
+    }
+
+    fn ptp_brief(&self, sw: &Sw) -> Value {
+        if sw.net == Net::G {
+            return json!({});
+        }
+        let rows: Vec<Value> = (0..sw.ports as usize)
+            .filter(|i| !matches!(sw.plugs[*i], Plug::None) && self.port(sw, *i).0)
+            .map(|i| {
+                let st = match (&sw.plugs[i], sw.role) {
+                    (Plug::Sw(..), Role::Leaf) if i == 48 => "Slave",
+                    (Plug::Sw(..), Role::Leaf) => "Passive",
+                    (Plug::Dev(d, _), Role::Spine) if DEVICES[*d].kind == "clk" => "Slave",
+                    _ => "Master",
+                };
+                json!({"ptp-ifname": format!("Ethernet1/{}", i + 1), "state": st})
+            })
+            .collect();
+        json!({"TABLE_ptp": {"ROW_ptp": rows}})
+    }
+
+    fn lldp(&self, sw: &Sw) -> Value {
+        let mut rows = Vec::new();
+        for (i, p) in sw.plugs.iter().enumerate() {
+            match p {
+                Plug::Sw(name, port, mgmt) => rows.push(json!({"chassis_id": "003a.9c21.0001", "port_id": port.replace("Eth", "Ethernet"), "l_port_id": Self::port_name(i),
+                    "sys_name": name, "sys_desc": "Cisco Nexus Operating System (NX-OS) Software 10.4(3)", "mgmt_addr": mgmt})),
+                Plug::Dev(d, n) if DEVICES[*d].kind == "clk" => rows.push(json!({"chassis_id": dotted(&DEVICES[*d].mac(*n)), "port_id": dotted(&DEVICES[*d].mac(*n)),
+                    "l_port_id": Self::port_name(i), "sys_name": "lantime-gm", "sys_desc": "Meinberg LANTIME M1000S", "mgmt_addr": DEVICES[*d].ip(Net::G)})),
+                _ => {}
+            }
+        }
+        json!({"TABLE_nbor_detail": {"ROW_nbor_detail": rows}})
+    }
+
+    fn macs(&self, sw: &Sw) -> Value {
+        let mut rows = Vec::new();
+        let row = |mac: &str, port: String| json!({"disp_mac_addr": dotted(mac), "disp_type": "dynamic", "disp_vlan": Self::vlan(sw), "disp_port": port.replace("Eth", "Ethernet")});
+        for (i, p) in sw.plugs.iter().enumerate() {
+            match p {
+                Plug::Dev(d, n) if DEVICES[*d].online() && self.port(sw, i).0 => {
+                    rows.push(row(&DEVICES[*d].mac(*n), Self::port_name(i)))
+                }
+                Plug::Sw(name, _, _) if sw.net == Net::G => {
+                    if let Some(x) = DEVICES.iter().find(|d| {
+                        d.kind == "sw"
+                            && crate::inventory::slug(d.name).replace('-', "")
+                                == name.to_ascii_lowercase().replace('-', "")
+                    }) {
+                        rows.push(row(x.mac, Self::port_name(i)));
+                    }
+                }
+                Plug::Sw(..) => {
+                    // Par le lien montant : tout ce qui est derrière l'autre switch.
+                    let other = self
+                        .switches
+                        .iter()
+                        .find(|o| o.net == sw.net && o.role != sw.role);
+                    if let Some(o) = other {
+                        for q in &o.plugs {
+                            if let Plug::Dev(d, n) = q {
+                                if DEVICES[*d].online() {
+                                    rows.push(row(&DEVICES[*d].mac(*n), Self::port_name(i)));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        json!({"TABLE_mac_address": {"ROW_mac_address": rows}})
+    }
+}
+
+impl Default for World {
+    fn default() -> Self {
+        World::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::switches::{assemble, json_of, SwState};
+
+    #[test]
+    fn simulated_switches_read_like_real_ones() {
+        let w = World::new();
+        let mut out = HashMap::new();
+        for c in crate::nxos::COMMANDS {
+            out.insert(
+                c,
+                json_of(&w.run("leaf-a1", &format!("{c} | json")).unwrap()).unwrap(),
+            );
+        }
+        let st = assemble(&out, &SwState::default(), 1000);
+        assert_eq!(st.version.model, "Nexus 93180YC-FX3");
+        assert_eq!(st.ports.len(), 54);
+        assert_eq!(st.ports[0].desc, "STRATA_STRATA_01");
+        assert!(st.ports[0].up && st.ports[0].ptp == "Master");
+        assert_eq!(st.ports[48].ptp, "Slave");
+        assert!(st
+            .groups
+            .iter()
+            .any(|g| g.group == "239.10.2.1".parse::<Ipv4Addr>().unwrap()
+                && g.source == Some(ENCODER_A.parse().unwrap())));
+        assert!(st.groups.len() > 300);
+        assert_eq!(st.lldp.len(), 2);
+        w.run(
+            "leaf-a1",
+            "configure terminal ; interface ethernet1/2 ; shutdown",
+        )
+        .unwrap();
+        out.insert(
+            "show interface",
+            json_of(&w.run("leaf-a1", "show interface | json").unwrap()).unwrap(),
+        );
+        let st = assemble(&out, &st, 11_000);
+        assert_eq!(st.ports[1].state, "off");
+        assert_eq!(w.inventory().devices.len(), DEVICES.len() - 3);
+        assert_eq!(
+            w.scan().iter().filter(|s| s.net == Net::G).count(),
+            DEVICES.iter().filter(|d| d.online()).count()
+        );
+    }
+}

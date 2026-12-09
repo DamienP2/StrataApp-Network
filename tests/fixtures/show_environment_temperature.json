@@ -1,0 +1,10 @@
+{
+  "TABLE_tempinfo": {
+    "ROW_tempinfo": [
+      {"tempmod": "1", "sensor": "FRONT", "majthres": "80", "minthres": "70", "curtemp": "29", "alarmstatus": "Ok"},
+      {"tempmod": "1", "sensor": "BACK", "majthres": "70", "minthres": "42", "curtemp": "33", "alarmstatus": "Ok"},
+      {"tempmod": "1", "sensor": "CPU", "majthres": "90", "minthres": "80", "curtemp": "38", "alarmstatus": "Ok"},
+      {"tempmod": "1", "sensor": "TAH", "majthres": "110", "minthres": "90", "curtemp": "41", "alarmstatus": "Ok"}
+    ]
+  }
+}

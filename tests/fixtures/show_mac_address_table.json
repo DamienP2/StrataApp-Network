@@ -1,0 +1,9 @@
+{
+  "TABLE_mac_address": {
+    "ROW_mac_address": [
+      {"disp_mac_addr": "3cec.ef10.2201", "disp_type": "dynamic", "disp_vlan": "110", "disp_is_static": "disabled", "disp_age": "0", "disp_is_secure": "disabled", "disp_is_ntfy": "disabled", "disp_port": "Ethernet1/1"},
+      {"disp_mac_addr": "0800.46a1.0111", "disp_type": "dynamic", "disp_vlan": "110", "disp_is_static": "disabled", "disp_age": "0", "disp_is_secure": "disabled", "disp_is_ntfy": "disabled", "disp_port": "Ethernet1/2"},
+      {"disp_mac_addr": "003a.9c21.0001", "disp_type": "dynamic", "disp_vlan": "110", "disp_is_static": "disabled", "disp_age": "0", "disp_is_secure": "disabled", "disp_is_ntfy": "disabled", "disp_port": "Ethernet1/49"}
+    ]
+  }
+}

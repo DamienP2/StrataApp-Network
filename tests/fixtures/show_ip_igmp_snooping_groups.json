@@ -1,0 +1,23 @@
+{
+  "TABLE_vlan": {
+    "ROW_vlan": {
+      "vlanid": 110,
+      "TABLE_group": {
+        "ROW_group": [
+          {
+            "groupaddr": "239.21.23.1", "type": "D", "uptime": "3d02h", "version": "v2",
+            "TABLE_source": {"ROW_source": {"srcaddr": "*", "TABLE_port": {"ROW_port": [{"port": "Eth1/1"}, {"port": "Eth1/5"}, {"port": "Eth1/8"}]}}}
+          },
+          {
+            "groupaddr": "239.31.23.1", "type": "D", "uptime": "3d02h", "version": "v2",
+            "TABLE_source": {"ROW_source": {"srcaddr": "*", "TABLE_port": {"ROW_port": [{"port": "Eth1/1"}, {"port": "Eth1/6"}]}}}
+          },
+          {
+            "groupaddr": "239.10.2.1", "type": "D", "uptime": "01:12:09", "version": "v3",
+            "TABLE_source": {"ROW_source": {"srcaddr": "192.168.10.80", "TABLE_port": {"ROW_port": {"port": "Eth1/1"}}}}
+          }
+        ]
+      }
+    }
+  }
+}

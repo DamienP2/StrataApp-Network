@@ -1,0 +1,28 @@
+id = "network"
+name = "Strata Network"
+version = "0.1.0"
+icon = "network"
+port = 8110
+access = "/strata/access"
+
+[requires]
+core = ">=0.5.104, <1"
+
+[run]
+command = "bin/strata-network"
+
+[[rights]]
+id = "network.access"
+group = "Network"
+name = "Accès"
+default = true
+
+[[rights]]
+id = "network.manage"
+group = "Network"
+name = "Gérer les équipements et le plan"
+
+[[rights]]
+id = "network.switches"
+group = "Network"
+name = "Gérer les switchs et leurs identifiants"

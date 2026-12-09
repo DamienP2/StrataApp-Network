@@ -1,0 +1,20 @@
+{
+  "load_avg_1min": "0.62",
+  "load_avg_5min": "0.58",
+  "load_avg_15min": "0.55",
+  "processes_total": "1012",
+  "processes_running": "2",
+  "cpu_state_user": "12.12",
+  "cpu_state_kernel": "5.81",
+  "cpu_state_idle": "82.07",
+  "TABLE_cpu_usage": {
+    "ROW_cpu_usage": [
+      {"cpuid": "0", "user": "13.00", "kernel": "6.00", "idle": "81.00"},
+      {"cpuid": "1", "user": "11.22", "kernel": "5.61", "idle": "83.16"}
+    ]
+  },
+  "memory_usage_total": "32835340",
+  "memory_usage_used": "13462488",
+  "memory_usage_free": "19372852",
+  "current_memory_status": "OK"
+}

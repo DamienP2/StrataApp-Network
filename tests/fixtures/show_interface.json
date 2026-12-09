@@ -1,0 +1,47 @@
+{
+  "TABLE_interface": {
+    "ROW_interface": [
+      {
+        "interface": "Ethernet1/1", "state": "up", "admin_state": "up", "share_state": "Dedicated",
+        "eth_hw_desc": "100/1000/10000/25000 Ethernet", "eth_hw_addr": "003a.9c21.0108", "eth_bia_addr": "003a.9c21.0108",
+        "desc": "STRATA-01", "eth_mtu": "9216", "eth_bw": 25000000, "eth_dly": 10, "eth_reliability": "255",
+        "eth_txload": "152", "eth_rxload": "94", "medium": "broadcast", "eth_mode": "access", "eth_duplex": "full",
+        "eth_speed": "25 Gb/s", "eth_beacon": "off", "eth_autoneg": "off", "eth_in_flowctrl": "off", "eth_out_flowctrl": "off",
+        "eth_mdix": "off", "eth_ratemode": "dedicated", "eth_swt_monitor": "off", "eth_ethertype": "0x8100",
+        "eth_eee_state": "n/a", "eth_link_flapped": "3week(s) 6day(s)", "eth_clear_counters": "never",
+        "eth_reset_cntr": 1, "eth_load_interval1_rx": 30, "eth_inrate1_bits": "9214682112", "eth_inrate1_pkts": "1012345",
+        "eth_load_interval1_tx": "30", "eth_outrate1_bits": "14801233920", "eth_outrate1_pkts": "1622101",
+        "eth_inucast": 0, "eth_inmcast": 812391022113, "eth_inbcast": 1201, "eth_ininpkts": 812391023314,
+        "eth_inbytes": 1032219821992113, "eth_jumbo_inpkts": "0", "eth_storm_supp": "0", "eth_runts": 0,
+        "eth_giants": 0, "eth_crc": "0", "eth_nobuf": 0, "eth_inerr": "0", "eth_frame": "0", "eth_overrun": "0",
+        "eth_underrun": "0", "eth_ignored": "0", "eth_watchdog": "0", "eth_bad_eth": "0", "eth_bad_proto": "0",
+        "eth_in_ifdown_drops": "0", "eth_dribble": "0", "eth_indiscard": "0", "eth_inpause": "0",
+        "eth_outucast": 1203, "eth_outmcast": 1320223100212, "eth_outbcast": 92, "eth_outpkts": 1320223101507,
+        "eth_outbytes": 1712210001221002, "eth_jumbo_outpkts": "0", "eth_outerr": "0", "eth_coll": "0",
+        "eth_deferred": "0", "eth_latecoll": "0", "eth_lostcarrier": "0", "eth_nocarrier": "0", "eth_babbles": "0",
+        "eth_outdiscard": "0", "eth_outpause": "0"
+      },
+      {
+        "interface": "Ethernet1/9", "state": "up", "admin_state": "up", "eth_hw_addr": "003a.9c21.0110",
+        "desc": "INTERCOM", "eth_mtu": "9216", "eth_bw": 25000000, "eth_speed": "25 Gb/s",
+        "eth_inrate1_bits": "301220000", "eth_outrate1_bits": "299120000",
+        "eth_crc": "1284", "eth_inerr": "1284", "eth_outerr": "0"
+      },
+      {
+        "interface": "Ethernet1/20", "state": "down", "state_rsn_desc": "Administratively down", "admin_state": "down",
+        "eth_hw_addr": "003a.9c21.011b", "eth_mtu": "1500", "eth_bw": 25000000, "eth_speed": "auto-speed",
+        "eth_inrate1_bits": "0", "eth_outrate1_bits": "0", "eth_crc": "0", "eth_inerr": "0", "eth_outerr": "0"
+      },
+      {
+        "interface": "Ethernet1/49", "state": "up", "admin_state": "up", "eth_hw_addr": "003a.9c21.0130",
+        "desc": "SPINE-A Eth1/1", "eth_mtu": "9216", "eth_bw": 100000000, "eth_speed": "100 Gb/s",
+        "eth_inrate1_bits": "87012001112", "eth_outrate1_bits": "41000212224", "eth_crc": "0", "eth_inerr": "0", "eth_outerr": "0"
+      },
+      {
+        "interface": "mgmt0", "state": "up", "admin_state": "up", "eth_hw_addr": "003a.9c21.0101",
+        "eth_ip_addr": "10.0.0.4", "eth_ip_mask": 24, "eth_mtu": "1500", "eth_bw": 1000000, "eth_speed": "1000 Mb/s",
+        "eth_inrate_bits": "10200", "eth_outrate_bits": "8800"
+      }
+    ]
+  }
+}

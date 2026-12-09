@@ -1,0 +1,9 @@
+{
+  "TABLE_ptp": {
+    "ROW_ptp": [
+      {"ptp-ifname": "Ethernet1/1", "state": "Master"},
+      {"ptp-ifname": "Ethernet1/2", "state": "Master"},
+      {"ptp-ifname": "Ethernet1/49", "state": "Slave"}
+    ]
+  }
+}

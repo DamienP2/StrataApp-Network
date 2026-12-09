@@ -1,0 +1,774 @@
+//! Les sorties JSON de NX-OS (`<commande> | json`), lues.
+//!
+//! NX-OS range ses lignes en `TABLE_x` / `ROW_x` ; une table d'une seule ligne est un objet, pas
+//! un tableau, et les nombres arrivent souvent en texte. Les noms des champs changent un peu d'une
+//! version à l'autre : chaque champ est cherché sous ses noms connus.
+use serde::Serialize;
+use serde_json::Value;
+use std::net::Ipv4Addr;
+
+/// Les commandes relevées à chaque passage.
+pub const COMMANDS: [&str; 13] = [
+    "show version",
+    "show interface",
+    "show interface status",
+    "show interface counters errors",
+    "show ip igmp snooping groups",
+    "show ip mroute",
+    "show ptp brief",
+    "show ptp clock",
+    "show ptp parent",
+    "show lldp neighbors detail",
+    "show mac address-table",
+    "show system resources",
+    "show environment temperature",
+];
+
+/// Les lignes d'une table : `v[table][row]`, objet ou tableau.
+pub fn rows<'a>(v: &'a Value, table: &str, row: &str) -> Vec<&'a Value> {
+    match &v[table][row] {
+        Value::Array(a) => a.iter().collect(),
+        Value::Object(_) => vec![&v[table][row]],
+        _ => Vec::new(),
+    }
+}
+
+/// Toutes les lignes `ROW_*` d'une sortie, à toute profondeur (les tables imbriquées par VRF, VLAN…).
+pub fn all_rows(v: &Value) -> Vec<&Value> {
+    let mut out = Vec::new();
+    fn walk<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    if k.starts_with("ROW_") {
+                        match x {
+                            Value::Array(a) => out.extend(a.iter()),
+                            Value::Object(_) => out.push(x),
+                            _ => {}
+                        }
+                    }
+                    walk(x, out);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    walk(v, &mut out);
+    out
+}
+
+/// Un texte, sous le premier nom présent.
+pub fn s(v: &Value, keys: &[&str]) -> String {
+    for k in keys {
+        match &v[*k] {
+            Value::String(x) => return x.trim().to_string(),
+            Value::Number(n) => return n.to_string(),
+            _ => {}
+        }
+    }
+    String::new()
+}
+
+/// Un nombre (donné en nombre ou en texte, éventuellement suivi d'une unité), sous le premier nom présent.
+pub fn n(v: &Value, keys: &[&str]) -> Option<f64> {
+    for k in keys {
+        match &v[*k] {
+            Value::Number(x) => return x.as_f64(),
+            Value::String(x) => {
+                let t: String = x
+                    .trim()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+                    .collect();
+                if let Ok(f) = t.parse() {
+                    return Some(f);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Le premier texte trouvé sous l'un de ces noms, à toute profondeur.
+pub fn deep(v: &Value, keys: &[&str]) -> String {
+    match v {
+        Value::Object(m) => {
+            let x = s(v, keys);
+            if !x.is_empty() {
+                return x;
+            }
+            m.values()
+                .map(|x| deep(x, keys))
+                .find(|x| !x.is_empty())
+                .unwrap_or_default()
+        }
+        Value::Array(a) => a
+            .iter()
+            .map(|x| deep(x, keys))
+            .find(|x| !x.is_empty())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Le nom court d'une interface : `Ethernet1/7` → `Eth1/7`, `port-channel10` → `Po10`.
+pub fn short_if(name: &str) -> String {
+    let t = name.trim();
+    let lower = t.to_ascii_lowercase();
+    for (long, short) in [
+        ("ethernet", "Eth"),
+        ("port-channel", "Po"),
+        ("eth", "Eth"),
+        ("po", "Po"),
+        ("mgmt", "mgmt"),
+        ("vlan", "Vlan"),
+    ] {
+        if let Some(rest) = lower.strip_prefix(long) {
+            if rest.starts_with(|c: char| c.is_ascii_digit()) {
+                return format!("{short}{}", &t[long.len()..]);
+            }
+        }
+    }
+    t.to_string()
+}
+
+/// Une adresse MAC en minuscules, deux-points : `0800.46a1.0111` → `08:00:46:a1:01:11`.
+pub fn mac(s: &str) -> Option<String> {
+    let hex: String = s
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if hex.len() != 12
+        || s.chars()
+            .any(|c| !(c.is_ascii_hexdigit() || ".:-".contains(c)))
+    {
+        return None;
+    }
+    Some(
+        (0..6)
+            .map(|i| &hex[i * 2..i * 2 + 2])
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
+}
+
+fn ip(s: &str) -> Option<Ipv4Addr> {
+    s.split('/').next()?.trim().parse().ok()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Version {
+    pub hostname: String,
+    /// « Nexus 93180YC-FX3 ».
+    pub model: String,
+    pub os: String,
+    pub serial: String,
+    /// La durée depuis le démarrage, en secondes.
+    pub uptime: u64,
+}
+
+/// `show version`.
+pub fn version(v: &Value) -> Version {
+    let chassis = s(v, &["chassis_id"]);
+    let model = chassis
+        .split_whitespace()
+        .find(|w| {
+            w.starts_with("C9")
+                || w.starts_with("N9K-C")
+                || w.starts_with("N3K-C")
+                || w.starts_with("C3")
+        })
+        .map(|w| {
+            format!(
+                "Nexus {}",
+                w.trim_start_matches("N9K-")
+                    .trim_start_matches("N3K-")
+                    .trim_start_matches('C')
+            )
+        })
+        .unwrap_or_else(|| {
+            chassis
+                .trim_end_matches(" Chassis")
+                .trim_end_matches(" chassis")
+                .to_string()
+        });
+    let d = n(v, &["kern_uptm_days"]).unwrap_or(0.0) as u64;
+    let h = n(v, &["kern_uptm_hrs"]).unwrap_or(0.0) as u64;
+    let m = n(v, &["kern_uptm_mins"]).unwrap_or(0.0) as u64;
+    let sec = n(v, &["kern_uptm_secs"]).unwrap_or(0.0) as u64;
+    Version {
+        hostname: s(v, &["host_name", "hostname"]),
+        model,
+        os: s(v, &["nxos_ver_str", "sys_ver_str", "kickstart_ver_str"]),
+        serial: s(v, &["proc_board_id"]),
+        uptime: ((d * 24 + h) * 60 + m) * 60 + sec,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Iface {
+    /// Le nom court (`Eth1/7`).
+    pub name: String,
+    pub up: bool,
+    pub admin_up: bool,
+    pub desc: String,
+    /// Le débit du lien, en bit/s (0 : inconnu).
+    pub speed: u64,
+    pub mtu: u32,
+    pub in_bps: u64,
+    pub out_bps: u64,
+    /// Les erreurs (entrée, sortie, CRC), cumulées.
+    pub errors: u64,
+    pub crc: u64,
+}
+
+/// `show interface`.
+pub fn interfaces(v: &Value) -> Vec<Iface> {
+    rows(v, "TABLE_interface", "ROW_interface")
+        .into_iter()
+        .map(|r| {
+            let state = s(r, &["state", "svi_line_proto"]).to_ascii_lowercase();
+            let admin = s(r, &["admin_state", "svi_admin_state"]).to_ascii_lowercase();
+            // eth_bw : en kbit/s ; sinon « 25 Gb/s ».
+            let speed = n(r, &["eth_bw"])
+                .map(|k| (k * 1000.0) as u64)
+                .filter(|x| *x > 0)
+                .unwrap_or_else(|| speed_text(&s(r, &["eth_speed"])));
+            let ierr = n(r, &["eth_inerr"]).unwrap_or(0.0) as u64;
+            let oerr = n(r, &["eth_outerr"]).unwrap_or(0.0) as u64;
+            let crc = n(r, &["eth_crc"]).unwrap_or(0.0) as u64;
+            Iface {
+                name: short_if(&s(r, &["interface"])),
+                up: state == "up",
+                admin_up: admin.is_empty() || admin == "up",
+                desc: s(r, &["desc"]),
+                speed,
+                mtu: n(r, &["eth_mtu", "svi_mtu"]).unwrap_or(0.0) as u32,
+                in_bps: n(r, &["eth_inrate1_bits", "eth_inrate_bits"]).unwrap_or(0.0) as u64,
+                out_bps: n(r, &["eth_outrate1_bits", "eth_outrate_bits"]).unwrap_or(0.0) as u64,
+                errors: ierr + oerr,
+                crc,
+            }
+        })
+        .collect()
+}
+
+/// « 25 Gb/s », « 25G », « 1000 Mb/s », « auto » → bit/s.
+pub fn speed_text(t: &str) -> u64 {
+    let t = t.trim().to_ascii_lowercase().replace(' ', "");
+    let num: String = t
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let Ok(x) = num.parse::<f64>() else { return 0 };
+    let rest = &t[num.len()..];
+    let mul = if rest.starts_with('g') {
+        1e9
+    } else if rest.starts_with('m') {
+        1e6
+    } else if rest.starts_with('k') {
+        1e3
+    } else if rest.is_empty() {
+        1e6
+    } else {
+        1.0
+    };
+    (x * mul) as u64
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Status {
+    pub name: String,
+    pub vlan: String,
+    pub state: String,
+    pub kind: String,
+}
+
+/// `show interface status` : le VLAN et le module de chaque port.
+pub fn status(v: &Value) -> Vec<Status> {
+    rows(v, "TABLE_interface", "ROW_interface")
+        .into_iter()
+        .map(|r| Status {
+            name: short_if(&s(r, &["interface"])),
+            vlan: s(r, &["vlan"]),
+            state: s(r, &["state"]),
+            kind: s(r, &["type"]),
+        })
+        .collect()
+}
+
+/// `show interface counters errors` : les erreurs cumulées de chaque port.
+pub fn errors(v: &Value) -> Vec<(String, u64)> {
+    rows(v, "TABLE_interface", "ROW_interface")
+        .into_iter()
+        .map(|r| {
+            let sum: f64 = [
+                "eth_fcs_err",
+                "eth_xmit_err",
+                "eth_rcv_err",
+                "eth_align_err",
+                "eth_undersize",
+            ]
+            .iter()
+            .filter_map(|k| n(r, &[k]))
+            .sum();
+            (short_if(&s(r, &["interface"])), sum as u64)
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Group {
+    pub group: Ipv4Addr,
+    pub vlan: String,
+    /// La source (IGMPv3 ou route (S,G)), si elle est connue.
+    pub source: Option<Ipv4Addr>,
+    /// Le port d'où vient le flux (route multicast).
+    pub iif: String,
+    /// Les ports abonnés.
+    pub ports: Vec<String>,
+}
+
+const GROUP_KEYS: [&str; 6] = [
+    "groupaddr",
+    "group_addr",
+    "group-addr",
+    "group",
+    "grp_addr",
+    "mcast-group",
+];
+const SOURCE_KEYS: [&str; 6] = [
+    "srcaddr",
+    "source_addr",
+    "source-addr",
+    "source",
+    "src_addr",
+    "sourceaddr",
+];
+const PORT_KEYS: [&str; 8] = [
+    "port",
+    "ports",
+    "if_name",
+    "ifname",
+    "port_name",
+    "oif-name",
+    "oif_name",
+    "interface",
+];
+const VLAN_KEYS: [&str; 4] = ["vlanid", "vlan_id", "vlan", "bd"];
+
+/// `show ip igmp snooping groups` (et `show ip mroute`) : les groupes, leurs ports. Les deux
+/// sorties changent de forme d'une version à l'autre : tout objet qui porte une adresse de groupe
+/// est un groupe ; ses ports, ceux qu'il contient.
+pub fn groups(v: &Value) -> Vec<Group> {
+    let mut out: Vec<Group> = Vec::new();
+    fn ports_in(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    if PORT_KEYS.contains(&k.as_str()) {
+                        if let Value::String(t) = x {
+                            for p in t.split([',', ' ']).map(str::trim).filter(|p| !p.is_empty()) {
+                                let p = short_if(p);
+                                if (p.starts_with("Eth") || p.starts_with("Po"))
+                                    && !out.contains(&p)
+                                {
+                                    out.push(p);
+                                }
+                            }
+                        }
+                    }
+                    ports_in(x, out);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| ports_in(x, out)),
+            _ => {}
+        }
+    }
+    fn walk(v: &Value, vlan: &str, out: &mut Vec<Group>) {
+        match v {
+            Value::Object(m) => {
+                let vl = s(v, &VLAN_KEYS);
+                let vlan = if vl.is_empty() { vlan.to_string() } else { vl };
+                if let Some(g) = ip(&s(v, &GROUP_KEYS)).filter(|g| g.is_multicast()) {
+                    let source = ip(&s(v, &SOURCE_KEYS))
+                        .filter(|x| !x.is_unspecified() && !x.is_multicast());
+                    // Une source plus bas (IGMPv3) : la première.
+                    let source = source.or_else(|| {
+                        ip(&deep(v, &SOURCE_KEYS))
+                            .filter(|x| !x.is_unspecified() && !x.is_multicast())
+                    });
+                    let mut ports = Vec::new();
+                    ports_in(v, &mut ports);
+                    let iif = short_if(&deep(v, &["route-iif", "iif", "incoming_if", "rpf-iif"]));
+                    ports.retain(|p| *p != iif);
+                    if let Some(x) = out.iter_mut().find(|x| x.group == g && x.vlan == vlan) {
+                        for p in ports {
+                            if !x.ports.contains(&p) {
+                                x.ports.push(p);
+                            }
+                        }
+                        x.source = x.source.or(source);
+                        if x.iif.is_empty() {
+                            x.iif = iif;
+                        }
+                    } else {
+                        out.push(Group {
+                            group: g,
+                            vlan,
+                            source,
+                            iif,
+                            ports,
+                        });
+                    }
+                    return;
+                }
+                for x in m.values() {
+                    walk(x, &vlan, out);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, vlan, out)),
+            _ => {}
+        }
+    }
+    walk(v, "", &mut out);
+    out
+}
+
+/// Les routes multicast (`show ip mroute`), réunies par groupe : la source et le port d'entrée.
+pub fn merge_routes(groups: &mut Vec<Group>, routes: Vec<Group>) {
+    for r in routes {
+        match groups.iter_mut().find(|g| g.group == r.group) {
+            Some(g) => {
+                g.source = g.source.or(r.source);
+                if g.iif.is_empty() {
+                    g.iif = r.iif;
+                }
+            }
+            None => groups.push(r),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ptp {
+    /// « Boundary », « Transparent »…
+    pub clock: String,
+    pub domain: String,
+    pub clock_id: String,
+    pub grandmaster: String,
+    /// L'écart au maître (ns), si un port est esclave.
+    pub offset_ns: Option<f64>,
+    pub delay_ns: Option<f64>,
+    /// L'état de chaque port : (port, « Master », « Slave », « Passive »…).
+    pub ports: Vec<(String, String)>,
+}
+
+/// `show ptp brief`.
+pub fn ptp_ports(v: &Value) -> Vec<(String, String)> {
+    all_rows(v)
+        .into_iter()
+        .filter_map(|r| {
+            let p = short_if(&s(
+                r,
+                &["ptp-ifname", "ptp_ifname", "ifname", "interface", "port"],
+            ));
+            let st = s(r, &["state", "port-state", "port_state"]);
+            (!p.is_empty() && !st.is_empty()).then(|| (p, title(&st)))
+        })
+        .collect()
+}
+
+fn title(t: &str) -> String {
+    let l = t.to_ascii_lowercase();
+    let mut c = l.chars();
+    c.next()
+        .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// `show ptp clock` et `show ptp parent`, avec les ports de `show ptp brief`.
+pub fn ptp(clock: &Value, parent: &Value, ports: Vec<(String, String)>) -> Ptp {
+    let ctype = deep(clock, &["clock-type", "clock_type", "type"]);
+    let clock_kind = if ctype.is_empty() {
+        "Boundary".to_string()
+    } else {
+        title(ctype.split_whitespace().next().unwrap_or("Boundary"))
+    };
+    let num = |v: &Value, keys: &[&str]| {
+        deep(v, keys)
+            .split_whitespace()
+            .next()
+            .and_then(|x| x.parse::<f64>().ok())
+    };
+    Ptp {
+        clock: clock_kind,
+        domain: deep(clock, &["domain", "clock-domain", "clock_domain"]),
+        clock_id: deep(clock, &["clock-id", "clock_id", "local-clock-id"]),
+        grandmaster: deep(
+            parent,
+            &[
+                "gm-clock-id",
+                "gm_clock_id",
+                "grandmaster-clock-id",
+                "gm-identity",
+            ],
+        ),
+        offset_ns: num(
+            clock,
+            &["offset-from-master", "offset_from_master", "offset"],
+        ),
+        delay_ns: num(clock, &["mean-path-delay", "mean_path_delay", "mean-delay"]),
+        ports,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Neighbor {
+    /// Le port de ce switch.
+    pub local: String,
+    pub name: String,
+    pub port: String,
+    pub chassis: String,
+    pub mgmt: Option<Ipv4Addr>,
+    pub desc: String,
+}
+
+/// `show lldp neighbors detail`.
+pub fn lldp(v: &Value) -> Vec<Neighbor> {
+    all_rows(v)
+        .into_iter()
+        .filter_map(|r| {
+            let local = short_if(&s(r, &["l_port_id", "local_port_id", "local_port"]));
+            if local.is_empty() {
+                return None;
+            }
+            Some(Neighbor {
+                local,
+                name: s(r, &["sys_name", "system_name"]),
+                port: short_if(&s(r, &["port_id", "remote_port_id"])),
+                chassis: s(r, &["chassis_id"]),
+                mgmt: ip(&s(
+                    r,
+                    &["mgmt_addr", "mgmt_addr_ipv4", "management_address"],
+                )),
+                desc: s(r, &["sys_desc", "system_description"]),
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MacEntry {
+    pub mac: String,
+    pub vlan: String,
+    pub port: String,
+}
+
+/// `show mac address-table`.
+pub fn macs(v: &Value) -> Vec<MacEntry> {
+    all_rows(v)
+        .into_iter()
+        .filter_map(|r| {
+            let m = mac(&s(r, &["disp_mac_addr", "mac_addr", "mac"]))?;
+            let port = short_if(&s(r, &["disp_port", "port", "disp_ports"]));
+            (!port.is_empty()).then(|| MacEntry {
+                mac: m,
+                vlan: s(r, &["disp_vlan", "vlan"]),
+                port,
+            })
+        })
+        .collect()
+}
+
+/// `show system resources` : le CPU utilisé (%), la mémoire utilisée (%).
+pub fn resources(v: &Value) -> (Option<f64>, Option<f64>) {
+    let idle = n(v, &["cpu_state_idle"]);
+    let cpu = idle.map(|i| (100.0 - i).clamp(0.0, 100.0)).or_else(|| {
+        let u = n(v, &["cpu_state_user"])?;
+        Some(u + n(v, &["cpu_state_kernel"]).unwrap_or(0.0))
+    });
+    let mem = match (n(v, &["memory_usage_used"]), n(v, &["memory_usage_total"])) {
+        (Some(u), Some(t)) if t > 0.0 => Some(u / t * 100.0),
+        _ => None,
+    };
+    (cpu, mem)
+}
+
+/// `show environment temperature` : la plus haute des sondes (°C).
+pub fn temperature(v: &Value) -> Option<f64> {
+    all_rows(v)
+        .into_iter()
+        .filter_map(|r| n(r, &["curtemp", "temperature"]))
+        .fold(None, |m, t| Some(m.map_or(t, |x: f64| x.max(t))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fx(name: &str) -> Value {
+        let text = match name {
+            "version" => include_str!("../tests/fixtures/show_version.json"),
+            "interface" => include_str!("../tests/fixtures/show_interface.json"),
+            "status" => include_str!("../tests/fixtures/show_interface_status.json"),
+            "errors" => include_str!("../tests/fixtures/show_interface_counters_errors.json"),
+            "igmp" => include_str!("../tests/fixtures/show_ip_igmp_snooping_groups.json"),
+            "mroute" => include_str!("../tests/fixtures/show_ip_mroute.json"),
+            "ptp_brief" => include_str!("../tests/fixtures/show_ptp_brief.json"),
+            "ptp_clock" => include_str!("../tests/fixtures/show_ptp_clock.json"),
+            "ptp_parent" => include_str!("../tests/fixtures/show_ptp_parent.json"),
+            "lldp" => include_str!("../tests/fixtures/show_lldp_neighbors_detail.json"),
+            "mac" => include_str!("../tests/fixtures/show_mac_address_table.json"),
+            "resources" => include_str!("../tests/fixtures/show_system_resources.json"),
+            "temperature" => include_str!("../tests/fixtures/show_environment_temperature.json"),
+            _ => unreachable!(),
+        };
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(short_if("Ethernet1/7"), "Eth1/7");
+        assert_eq!(short_if("Eth1/49"), "Eth1/49");
+        assert_eq!(short_if("port-channel10"), "Po10");
+        assert_eq!(short_if("mgmt0"), "mgmt0");
+        assert_eq!(mac("0800.46a1.0111").as_deref(), Some("08:00:46:a1:01:11"));
+        assert_eq!(
+            mac("08-00-46-A1-01-11").as_deref(),
+            Some("08:00:46:a1:01:11")
+        );
+        assert_eq!(mac("nope"), None);
+        assert_eq!(speed_text("25 Gb/s"), 25_000_000_000);
+        assert_eq!(speed_text("100G"), 100_000_000_000);
+        assert_eq!(speed_text("1000 Mb/s"), 1_000_000_000);
+        assert_eq!(speed_text("auto"), 0);
+        let one = serde_json::json!({"TABLE_x": {"ROW_x": {"a": 1}}});
+        assert_eq!(rows(&one, "TABLE_x", "ROW_x").len(), 1);
+    }
+
+    #[test]
+    fn show_version() {
+        let v = version(&fx("version"));
+        assert_eq!(v.hostname, "LEAF-A1");
+        assert_eq!(v.model, "Nexus 93180YC-FX3");
+        assert_eq!(v.os, "10.4(3)");
+        assert_eq!(v.serial, "FDO2541A0BC");
+        assert_eq!(v.uptime, ((41 * 24 + 3) * 60 + 12) * 60 + 5);
+    }
+
+    #[test]
+    fn show_interface() {
+        let l = interfaces(&fx("interface"));
+        assert_eq!(l.len(), 5);
+        let e1 = &l[0];
+        assert_eq!(
+            (e1.name.as_str(), e1.up, e1.admin_up, e1.speed),
+            ("Eth1/1", true, true, 25_000_000_000)
+        );
+        assert_eq!(
+            (e1.in_bps, e1.out_bps, e1.mtu),
+            (9_214_682_112, 14_801_233_920, 9216)
+        );
+        assert_eq!(e1.desc, "STRATA-01");
+        let e4 = &l[1];
+        assert_eq!(
+            (e4.name.as_str(), e4.up, e4.errors, e4.crc),
+            ("Eth1/9", true, 1284, 1284)
+        );
+        let down = &l[2];
+        assert_eq!((down.up, down.admin_up), (false, false));
+        assert_eq!(l[3].speed, 100_000_000_000);
+        assert_eq!(l[4].name, "mgmt0");
+        let st = status(&fx("status"));
+        assert_eq!(
+            (st[0].name.as_str(), st[0].vlan.as_str()),
+            ("Eth1/1", "110")
+        );
+        assert_eq!(st[2].vlan, "trunk");
+        let err = errors(&fx("errors"));
+        assert_eq!(
+            err,
+            vec![
+                ("Eth1/1".into(), 0),
+                ("Eth1/9".into(), 1284),
+                ("Eth1/4".into(), 12)
+            ]
+        );
+    }
+
+    #[test]
+    fn show_igmp_and_mroute() {
+        let mut g = groups(&fx("igmp"));
+        assert_eq!(g.len(), 3);
+        assert_eq!(g[0].group, "239.21.23.1".parse::<Ipv4Addr>().unwrap());
+        assert_eq!(g[0].vlan, "110");
+        assert_eq!(g[0].ports, vec!["Eth1/1", "Eth1/5", "Eth1/8"]);
+        assert_eq!(g[2].group, "239.10.2.1".parse::<Ipv4Addr>().unwrap());
+        assert_eq!(g[2].source, Some("192.168.10.80".parse().unwrap()));
+        let r = groups(&fx("mroute"));
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].source, Some("192.168.10.31".parse().unwrap()));
+        assert_eq!(r[0].iif, "Eth1/2");
+        assert_eq!(r[0].ports, vec!["Eth1/1", "Eth1/5"]);
+        merge_routes(&mut g, r);
+        assert_eq!(g.len(), 4);
+        assert_eq!(g[0].iif, "Eth1/2");
+        assert_eq!(g[0].source, Some("192.168.10.31".parse().unwrap()));
+    }
+
+    #[test]
+    fn show_ptp() {
+        let p = ptp(
+            &fx("ptp_clock"),
+            &fx("ptp_parent"),
+            ptp_ports(&fx("ptp_brief")),
+        );
+        assert_eq!(p.clock, "Boundary");
+        assert_eq!(p.domain, "127");
+        assert_eq!(p.grandmaster, "ec:46:70:ff:fe:00:1a:2b");
+        assert_eq!(p.offset_ns, Some(-8.0));
+        assert_eq!(p.delay_ns, Some(412.0));
+        assert_eq!(
+            p.ports,
+            vec![
+                ("Eth1/1".into(), "Master".into()),
+                ("Eth1/2".into(), "Master".into()),
+                ("Eth1/49".into(), "Slave".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn show_lldp_mac_resources() {
+        let l = lldp(&fx("lldp"));
+        assert_eq!(l.len(), 2);
+        assert_eq!(
+            (l[0].local.as_str(), l[0].name.as_str(), l[0].port.as_str()),
+            ("Eth1/49", "SPINE-A", "Eth1/1")
+        );
+        assert_eq!(l[0].mgmt, Some("10.0.0.2".parse().unwrap()));
+        assert_eq!(l[1].name, "GM-PTP");
+        let m = macs(&fx("mac"));
+        assert_eq!(m.len(), 3);
+        assert_eq!(
+            m[0],
+            MacEntry {
+                mac: "3c:ec:ef:10:22:01".into(),
+                vlan: "110".into(),
+                port: "Eth1/1".into()
+            }
+        );
+        assert_eq!(m[2].port, "Eth1/49");
+        let (cpu, mem) = resources(&fx("resources"));
+        assert_eq!(cpu.map(|c| c.round()), Some(18.0));
+        assert_eq!(mem.map(|m| m.round()), Some(41.0));
+        assert_eq!(temperature(&fx("temperature")), Some(41.0));
+    }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "strata-network"
+description = "Strata Network : les équipements, les switchs, la topologie et le plan multicast ST 2110 d'une régie."
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+rust-version = "1.89"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
+mime_guess = "2"
+ureq = { version = "3", default-features = false, features = ["json"] }
+# SSH vers les switchs, en Rust (pas de libssh2) ; chiffrement par ring.
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-cbc", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+socket2 = { version = "0.6", features = ["all"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
