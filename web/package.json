@@ -1,13 +1,13 @@
 {
   "name": "strata-network-web",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/sort.test.ts test/search.test.ts"
+    "test": "node --test test/sort.test.ts test/search.test.ts test/free.test.ts"
   },
   "dependencies": {
     "@strata/ui": "file:vendor/strata-ui-0.5.55.tgz",

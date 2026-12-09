@@ -27,11 +27,21 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   parallèle limitées, délai < 1 s, réponses gardées 30 min (10 min sans nom). Le registre NMOS
   n'est pas utilisé : le Core ne l'expose pas aux plugins.
 - **Tableau** : un groupe « Adresses IP », une sous-colonne par plage (plusieurs IP l'une sous
-  l'autre), en premier par défaut ; le groupe se déplace d'un bloc. Colonnes déplaçables (glisser
-  l'en-tête) et triables (clic ; une sous-colonne IP sur sa première IP, en ordre numérique) ;
-  ordre et tri gardés dans le navigateur, par utilisateur, quel que soit le nombre de plages.
-  Filtres : « Tous » puis une plage. Suppression d'un ou de plusieurs équipements (avec leurs
-  flux du plan s'ils en ont) ; encore sur le réseau, ils reviennent au scan suivant comme nouveaux.
+  l'autre), en premier par défaut ; le groupe se déplace d'un bloc, ses sous-colonnes entre elles.
+  Colonnes déplaçables (glisser l'en-tête) et triables (clic ; une sous-colonne IP sur sa première
+  IP, en ordre numérique) ; ordre et tri gardés dans le navigateur, par utilisateur, quel que soit
+  le nombre de plages (l'ordre des plages par CIDR : une nouvelle à la fin, une disparue oubliée ;
+  les filtres et la fenêtre d'un équipement le suivent ; ↺ remet tout par défaut).
+  Filtres : « Tous » puis une plage, avec son nombre d'IP libres. Suppression d'un ou de plusieurs
+  équipements (avec leurs flux du plan s'ils en ont) ; encore sur le réseau, ils reviennent au
+  scan suivant comme nouveaux.
+- **IP libres** : ni vues au scan (un équipement hors ligne, peut-être éteint, garde sa dernière IP
+  vue), ni déclarées (fixes ou réservations DHCP) sur un équipement, ni adresse du réseau ou de
+  diffusion, ni IP du serveur. Calculées par le serveur en intervalles (d'après les IP prises,
+  pas la taille de la plage : une /16 ou une /8 sans lenteur). Une plage choisie : l'onglet
+  « Libres » les montre en intervalles (`10.0.0.12–29`) ; un clic sur une IP crée un équipement à
+  cette IP, un bouton copie la ligne. Dans la fenêtre d'un équipement, « + IP » et le champ de
+  l'IP déclarée proposent la première IP libre de la plage ; une IP déjà prise est signalée.
 - **Choix d'un équipement** : un champ de recherche (nom, MAC avec ou sans séparateurs, toutes les
   IP, constructeur, type, ID 2110), plusieurs mots, résultats classés (début de champ, puis début
   de mot), partie trouvée surlignée, flèches, Entrée, Échap.
@@ -85,4 +95,5 @@ STRATA_NETWORK_DEMO=1 STRATA_NETWORK_DEV=1 STRATA_APP_DATA=data cargo run --rele
 mêmes commandes NX-OS que de vrais switchs, avec des noms trouvés (LLDP, DNS, mDNS, NetBIOS) et
 des baux DHCP vus par le snooping. `STRATA_NETWORK_DEV=1` : un utilisateur de
 développement sans le Core. Interface : `cd web && npm run dev` (http://localhost:5173) ;
-`npm test` : le tri des colonnes et la recherche d'un équipement.
+`npm test` : le tri et l'ordre des colonnes (et des plages), la recherche d'un équipement, les IP
+libres.

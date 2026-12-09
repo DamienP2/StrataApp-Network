@@ -168,6 +168,18 @@ fn pick_view(d: &Device) -> Value {
             "kind": if d.kind.is_empty() { "q" } else { d.kind.as_str() }, "id2110": if d.st2110 { d.id2110 } else { 0 } })
 }
 
+/// Des intervalles d'IP libres : `[première, dernière]` (la même pour une IP seule).
+fn gaps_view(g: &[inventory::Gap]) -> Value {
+    g.iter()
+        .map(|(a, b)| {
+            json!([
+                Ipv4Addr::from(*a).to_string(),
+                Ipv4Addr::from(*b).to_string()
+            ])
+        })
+        .collect()
+}
+
 async fn devices(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     see(&s, &me)?;
     if s.nets.read().unwrap().is_empty() {
@@ -190,6 +202,9 @@ async fn devices(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> 
         .iter()
         .flat_map(|d| d.addrs.iter().map(|a| inv.key(a)))
         .collect();
+    // Les IP libres de chaque plage (ni vues, ni déclarées, ni au serveur), en intervalles.
+    let own: Vec<Ipv4Addr> = here.iter().map(|n| n.ip).collect();
+    let mut free = inv.free(&own);
     let ranges: Vec<Value> = inv
         .ranges
         .iter()
@@ -197,7 +212,9 @@ async fn devices(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> 
             let cidr = r.cidr();
             let me = here.iter().find(|n| n.range().cidr() == cidr);
             (me.is_some() || used.contains(&cidr)).then(|| {
-                json!({ "cidr": cidr, "iface": r.iface, "ip": me.map(|n| n.ip.to_string()), "here": me.is_some() })
+                let gaps = free.remove(&cidr).unwrap_or_default();
+                json!({ "cidr": cidr, "iface": r.iface, "ip": me.map(|n| n.ip.to_string()), "here": me.is_some(),
+                        "free": inventory::gaps_len(&gaps), "gaps": gaps_view(&gaps) })
             })
         })
         .collect();

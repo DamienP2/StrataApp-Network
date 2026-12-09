@@ -63,3 +63,16 @@ export function colOrder<C extends string>(saved: unknown, all: readonly C[]): C
   if (at >= 0 && !list.includes('ip')) list.splice(Math.min(at, list.length), 0, 'ip');
   return fixOrder(list, all);
 }
+
+/**
+ * L'ordre des sous-colonnes des plages (par CIDR ; "" : « Autres ») : l'ordre gardé, les plages
+ * disparues oubliées, les nouvelles à la fin.
+ */
+export function rangeOrder(saved: unknown, all: readonly string[]): string[] {
+  return fixOrder<string>(saved, all);
+}
+
+/** Ce qu'il faut garder d'un ordre des plages : rien (null) s'il est celui par défaut. */
+export function keptOrder(order: readonly string[], all: readonly string[]): string[] | null {
+  return order.length === all.length && order.every((c, i) => c === all[i]) ? null : [...order];
+}

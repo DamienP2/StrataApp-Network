@@ -1,7 +1,7 @@
 // npm test : le tri des colonnes de la page Équipements.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { colOrder, compare, fixOrder, ipNum, move, sortBy } from '../src/sort.ts';
+import { colOrder, compare, fixOrder, ipNum, keptOrder, move, rangeOrder, sortBy } from '../src/sort.ts';
 
 test('les IP se trient comme des nombres', () => {
   const ips = ['10.0.0.10', '', '10.0.0.9', '192.168.10.2', '10.0.1.1', '10.0.0.100'];
@@ -37,4 +37,25 @@ test('les sous-colonnes IP restent un bloc, quel que soit le nombre de plages', 
   // L'ordre de 0.3.0 ne dépend pas des plages : il reste tel quel.
   assert.deepEqual(colOrder(['mac', 'ip', 'name', 'type'], all), ['mac', 'ip', 'name', 'type']);
   assert.deepEqual(colOrder(null, all), ['ip', 'name', 'type', 'mac']);
+});
+
+test("l'ordre des plages : gardé par CIDR, les nouvelles à la fin, les disparues oubliées", () => {
+  const all = ['10.0.0.0/24', '10.0.1.0/24', '192.168.10.0/24', ''];
+  // Rien de gardé : l'ordre des plages, « Autres » ("") en dernier.
+  assert.deepEqual(rangeOrder(null, all), all);
+  // Un glisser-déposer : 192.168.10.0/24 avant 10.0.0.0/24.
+  const moved = move(rangeOrder(null, all), '192.168.10.0/24', '10.0.0.0/24', false);
+  assert.deepEqual(moved, ['192.168.10.0/24', '10.0.0.0/24', '10.0.1.0/24', '']);
+  const saved = keptOrder(moved, all);
+  assert.deepEqual(saved, moved);
+  // Une plage nouvelle se met à la fin ; une disparue est oubliée, le reste garde son ordre.
+  const later = ['10.0.0.0/24', '10.0.1.0/24', '172.16.0.0/16', '192.168.10.0/24', ''];
+  assert.deepEqual(rangeOrder(saved, later), ['192.168.10.0/24', '10.0.0.0/24', '10.0.1.0/24', '', '172.16.0.0/16']);
+  const fewer = ['10.0.1.0/24', '192.168.10.0/24'];
+  assert.deepEqual(rangeOrder(saved, fewer), ['192.168.10.0/24', '10.0.1.0/24']);
+  assert.deepEqual(keptOrder(rangeOrder(saved, fewer), fewer), ['192.168.10.0/24', '10.0.1.0/24']);
+  // Revenu à l'ordre par défaut : plus rien à garder ; un ordre illisible : celui par défaut.
+  assert.equal(keptOrder(move(moved, '192.168.10.0/24', '10.0.1.0/24', true), all), null);
+  assert.deepEqual(rangeOrder('x', all), all);
+  assert.deepEqual(rangeOrder([3, '10.0.1.0/24', '10.0.1.0/24'], all), ['10.0.1.0/24', '10.0.0.0/24', '192.168.10.0/24', '']);
 });

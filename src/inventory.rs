@@ -62,6 +62,52 @@ impl Range {
     pub fn contains(&self, ip: Ipv4Addr) -> bool {
         u32::from(ip) & mask(self.prefix) == u32::from(self.net)
     }
+
+    /// La première et la dernière adresse utilisables : sans l'adresse du réseau ni la diffusion
+    /// (une /31 ou une /32 : toutes).
+    pub fn hosts(&self) -> (u32, u32) {
+        let net = u32::from(self.net) & mask(self.prefix);
+        let last = net | !mask(self.prefix);
+        if self.prefix >= 31 {
+            (net, last)
+        } else {
+            (net + 1, last - 1)
+        }
+    }
+}
+
+/// Un intervalle d'IP libres : la première et la dernière, comprises.
+pub type Gap = (u32, u32);
+
+/// Les IP libres d'une plage, en intervalles dans l'ordre : ni prises (`taken`, dans n'importe
+/// quel ordre, hors plage permis), ni l'adresse du réseau, ni la diffusion. Le calcul suit le
+/// nombre d'IP prises, pas la taille de la plage.
+pub fn free_gaps(r: &Range, taken: &[u32]) -> Vec<Gap> {
+    let (lo, hi) = r.hosts();
+    let mut t: Vec<u32> = taken
+        .iter()
+        .copied()
+        .filter(|n| (lo..=hi).contains(n))
+        .collect();
+    t.sort_unstable();
+    t.dedup();
+    let mut out = Vec::new();
+    let mut next = u64::from(lo);
+    for n in t {
+        if u64::from(n) > next {
+            out.push((next as u32, n - 1));
+        }
+        next = u64::from(n) + 1;
+    }
+    if next <= u64::from(hi) {
+        out.push((next as u32, hi));
+    }
+    out
+}
+
+/// Le nombre d'IP des intervalles.
+pub fn gaps_len(g: &[Gap]) -> u64 {
+    g.iter().map(|(a, b)| u64::from(b - a) + 1).sum()
 }
 
 /// Une adresse d'un équipement : un port (sa MAC), l'IP vue et l'IP fixe voulue.
@@ -361,6 +407,28 @@ impl Inventory {
     /// La plage d'une adresse ("" : aucune).
     pub fn key(&self, a: &Addr) -> String {
         key_in(&self.ranges, a)
+    }
+
+    /// Les IP prises : vues au scan ou déclarées (fixes ou réservations DHCP), d'un équipement ou
+    /// d'un autre. Un équipement hors ligne garde sa dernière IP vue : une machine éteinte ne
+    /// libère pas la sienne.
+    pub fn taken(&self) -> Vec<u32> {
+        self.devices
+            .iter()
+            .flat_map(|d| d.addrs.iter())
+            .flat_map(|a| [ip_num(&a.ip), ip_num(&a.want)])
+            .flatten()
+            .collect()
+    }
+
+    /// Les IP libres de chaque plage connue (par CIDR) ; `own` : les IP du serveur, prises.
+    pub fn free(&self, own: &[Ipv4Addr]) -> BTreeMap<String, Vec<Gap>> {
+        let mut taken = self.taken();
+        taken.extend(own.iter().map(|ip| u32::from(*ip)));
+        self.ranges
+            .iter()
+            .map(|r| (r.cidr(), free_gaps(r, &taken)))
+            .collect()
     }
 
     /// Ce que le scan a vu, à l'instant `now`. Chaque adresse va à son équipement : la même MAC
@@ -1230,5 +1298,97 @@ pub mod tests {
         inv.devices[0].name = "Poste réalisateur".into();
         assert_eq!(inv.devices[0].label(), "Poste réalisateur");
         assert_eq!(slug(inv.devices[0].label()), "poste-realisateur");
+    }
+
+    fn ip(s: &str) -> u32 {
+        ip_num(s).unwrap()
+    }
+
+    #[test]
+    fn free_gaps_in_ranges() {
+        let r = Range::of(ip("10.0.0.77").into(), 24, "eno1");
+        assert_eq!(r.hosts(), (ip("10.0.0.1"), ip("10.0.0.254")));
+        // Rien de pris : toute la plage, sans le réseau ni la diffusion.
+        assert_eq!(free_gaps(&r, &[]), vec![(ip("10.0.0.1"), ip("10.0.0.254"))]);
+        assert_eq!(gaps_len(&free_gaps(&r, &[])), 254);
+        // Prises dans le désordre, en double, hors plage, au bord : des intervalles dans l'ordre,
+        // une IP seule est un intervalle d'une IP.
+        let taken = [
+            ip("10.0.0.30"),
+            ip("10.0.0.1"),
+            ip("10.0.0.11"),
+            ip("10.0.0.11"),
+            ip("10.0.0.32"),
+            ip("10.0.1.5"),
+            ip("10.0.0.0"),
+            ip("10.0.0.254"),
+            ip("10.0.0.255"),
+        ];
+        let g = free_gaps(&r, &taken);
+        assert_eq!(
+            g,
+            vec![
+                (ip("10.0.0.2"), ip("10.0.0.10")),
+                (ip("10.0.0.12"), ip("10.0.0.29")),
+                (ip("10.0.0.31"), ip("10.0.0.31")),
+                (ip("10.0.0.33"), ip("10.0.0.253")),
+            ]
+        );
+        assert_eq!(gaps_len(&g), 254 - 5);
+        // Tout pris : rien.
+        let all: Vec<u32> = (ip("10.0.0.1")..=ip("10.0.0.254")).collect();
+        assert!(free_gaps(&r, &all).is_empty());
+        // /30 : deux adresses ; /31 et /32 : toutes.
+        let r30 = Range::of(ip("10.9.0.6").into(), 30, "x");
+        assert_eq!(
+            free_gaps(&r30, &[ip("10.9.0.5")]),
+            vec![(ip("10.9.0.6"), ip("10.9.0.6"))]
+        );
+        let r31 = Range::of(ip("10.9.0.6").into(), 31, "x");
+        assert_eq!(free_gaps(&r31, &[]), vec![(ip("10.9.0.6"), ip("10.9.0.7"))]);
+        // Une /16 (et même une /8) se calcule d'après les IP prises, pas d'après sa taille.
+        let r16 = Range::of(ip("172.16.4.1").into(), 16, "x");
+        let taken: Vec<u32> = (0..5000u32).map(|k| ip("172.16.0.0") + k * 13).collect();
+        let t = std::time::Instant::now();
+        let g = free_gaps(&r16, &taken);
+        assert_eq!(gaps_len(&g), 65534 - 5000 + 1);
+        assert_eq!(g[0], (ip("172.16.0.1"), ip("172.16.0.12")));
+        let r8 = Range::of(ip("10.1.2.3").into(), 8, "x");
+        assert_eq!(gaps_len(&free_gaps(&r8, &taken)), (1 << 24) - 2);
+        assert!(t.elapsed() < std::time::Duration::from_millis(200));
+    }
+
+    #[test]
+    fn free_ips_of_the_inventory() {
+        // Vue (même hors ligne : la machine peut être éteinte), déclarée, du serveur : prises.
+        let mut off = addr("aa:00:00:00:00:02", "10.0.0.21", "");
+        off.seen = 1;
+        let mut inv = inv_with(vec![
+            dev("cam1", &[("aa:00:00:00:00:01", "10.0.0.20", "10.0.0.22")]),
+            Device {
+                addrs: vec![off],
+                ..dev("cam2", &[])
+            },
+            dev("cam3", &[("", "", "10.0.1.40")]),
+        ]);
+        let own = ["10.0.0.10".parse().unwrap()];
+        let f = inv.free(&own);
+        assert_eq!(f.len(), 4);
+        assert_eq!(
+            f["10.0.0.0/24"],
+            vec![
+                (ip("10.0.0.1"), ip("10.0.0.9")),
+                (ip("10.0.0.11"), ip("10.0.0.19")),
+                (ip("10.0.0.23"), ip("10.0.0.254")),
+            ]
+        );
+        assert_eq!(gaps_len(&f["10.0.0.0/24"]), 250);
+        assert_eq!(gaps_len(&f["10.0.1.0/24"]), 253);
+        assert_eq!(gaps_len(&f["192.168.10.0/24"]), 254);
+        // Ce que le scan ne voit plus reste pris ; un équipement retiré libère ses IP.
+        inv.observe(&[], 5000);
+        assert_eq!(gaps_len(&inv.free(&own)["10.0.0.0/24"]), 250);
+        inv.remove(&["cam2".into()], false).unwrap();
+        assert_eq!(gaps_len(&inv.free(&own)["10.0.0.0/24"]), 251);
     }
 }

@@ -25,6 +25,10 @@ export interface IpRange {
   /** L'adresse du serveur dans la plage (null : la carte n'est plus là). */
   ip: string | null;
   here: boolean;
+  /** Le nombre d'IP libres : ni vues, ni déclarées, ni au serveur, ni réseau, ni diffusion. */
+  free: number;
+  /** Les IP libres, en intervalles `[première, dernière]`, dans l'ordre. */
+  gaps: [string, string][];
 }
 
 /** Une adresse d'un équipement. */

@@ -78,6 +78,8 @@ export const fr: Record<string, string> = {
   Fixed: 'Fixe',
   Auto: 'Auto',
   'Default order': 'Ordre par défaut',
+  'free|Free': 'Libres',
+  Copy: 'Copier',
   'Remove {n} devices?': 'Supprimer {n} équipements ?',
   'Remove with flows': 'Supprimer avec les flux',
   Search: 'Rechercher',
