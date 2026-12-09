@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::net::Ipv4Addr;
 
 /// Les commandes relevées à chaque passage.
-pub const COMMANDS: [&str; 13] = [
+pub const COMMANDS: [&str; 14] = [
     "show version",
     "show interface",
     "show interface status",
@@ -22,6 +22,8 @@ pub const COMMANDS: [&str; 13] = [
     "show mac address-table",
     "show system resources",
     "show environment temperature",
+    // Refusée sans `feature dhcp` : rien, et aucune adresse n'est dite DHCP.
+    "show ip dhcp snooping binding",
 ];
 
 /// Les lignes d'une table : `v[table][row]`, objet ou tableau.
@@ -587,6 +589,50 @@ pub fn macs(v: &Value) -> Vec<MacEntry> {
         .collect()
 }
 
+/// Un bail vu par le DHCP snooping.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Binding {
+    pub mac: String,
+    pub ip: Ipv4Addr,
+    pub vlan: String,
+    pub port: String,
+}
+
+/// `show ip dhcp snooping binding` : les baux donnés par un serveur DHCP (type `dhcp-snoop`) ;
+/// les entrées statiques (`ip source binding`) ne sont pas du DHCP.
+pub fn dhcp_bindings(v: &Value) -> Vec<Binding> {
+    all_rows(v)
+        .into_iter()
+        .filter_map(|r| {
+            let kind = s(r, &["type", "binding-type", "binding_type"]).to_ascii_lowercase();
+            let lease = s(
+                r,
+                &[
+                    "lease-sec",
+                    "lease_sec",
+                    "lease-secs",
+                    "lease_secs",
+                    "lease",
+                ],
+            );
+            let dhcp = if kind.is_empty() {
+                lease.parse::<u64>().is_ok_and(|l| l > 0)
+            } else {
+                kind.contains("dhcp")
+            };
+            if !dhcp {
+                return None;
+            }
+            Some(Binding {
+                mac: mac(&s(r, &["mac-addr", "mac_addr", "macaddr", "mac"]))?,
+                ip: ip(&s(r, &["ip-addr", "ip_addr", "ipaddr", "ip"]))?,
+                vlan: s(r, &["vlan-id", "vlan_id", "vlan"]),
+                port: short_if(&s(r, &["interface", "if-name", "if_name", "intf"])),
+            })
+        })
+        .collect()
+}
+
 /// `show system resources` : le CPU utilisé (%), la mémoire utilisée (%).
 pub fn resources(v: &Value) -> (Option<f64>, Option<f64>) {
     let idle = n(v, &["cpu_state_idle"]);
@@ -628,6 +674,7 @@ mod tests {
             "mac" => include_str!("../tests/fixtures/show_mac_address_table.json"),
             "resources" => include_str!("../tests/fixtures/show_system_resources.json"),
             "temperature" => include_str!("../tests/fixtures/show_environment_temperature.json"),
+            "snooping" => include_str!("../tests/fixtures/show_ip_dhcp_snooping_binding.json"),
             _ => unreachable!(),
         };
         serde_json::from_str(text).unwrap()
@@ -770,5 +817,32 @@ mod tests {
         assert_eq!(cpu.map(|c| c.round()), Some(18.0));
         assert_eq!(mem.map(|m| m.round()), Some(41.0));
         assert_eq!(temperature(&fx("temperature")), Some(41.0));
+    }
+
+    #[test]
+    fn show_dhcp_snooping() {
+        let b = dhcp_bindings(&fx("snooping"));
+        // L'entrée statique n'est pas un bail DHCP.
+        assert_eq!(b.len(), 2);
+        assert_eq!(
+            b[0],
+            Binding {
+                mac: "7c:2e:0d:11:4e:02".into(),
+                ip: "10.0.0.121".parse().unwrap(),
+                vlan: "10".into(),
+                port: "Eth1/21".into()
+            }
+        );
+        // Une seule ligne (un objet), noms des champs avec « _ », MAC à points, sans type.
+        let one = serde_json::json!({"TABLE_binding": {"ROW_binding": {"mac_addr": "0800.46a1.0191",
+            "ip_addr": "10.0.0.118", "lease_secs": "600", "vlan_id": "10", "if_name": "Ethernet1/3"}}});
+        let b = dhcp_bindings(&one);
+        assert_eq!(b.len(), 1);
+        assert_eq!(
+            (b[0].mac.as_str(), b[0].port.as_str()),
+            ("08:00:46:a1:01:91", "Eth1/3")
+        );
+        // Le snooping absent (commande refusée) : rien.
+        assert!(dhcp_bindings(&Value::Null).is_empty());
     }
 }

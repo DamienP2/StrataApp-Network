@@ -10,8 +10,9 @@ use std::{
 };
 
 use crate::{
-    inventory::{Device, Iface, Inventory, Net, Seen},
+    inventory::{Device, Iface, Inventory, Mode, Net, Seen},
     multicast::{self, Run},
+    names::{Found, Src},
     scan::NetInfo,
     switches::{now_ms, Role, SwitchDef},
 };
@@ -322,6 +323,33 @@ const DEVICES: &[D] = &[
         st: St::Never,
     },
 ];
+
+/// Enregistrés sans nom saisi : leur nom vient du réseau.
+const UNNAMED: [&str; 4] = [
+    "Grandmaster PTP",
+    "Poste réalisateur",
+    "Stockage MAM",
+    "Wi-Fi régie",
+];
+
+/// Ce que le réseau simulé répond (adresse de gestion, source, nom) : DNS inverse, mDNS, NetBIOS.
+/// Le sysName LLDP vient des switchs simulés (`LLDP_NAMES`).
+const FOUND: &[(u8, Src, &str)] = &[
+    (6, Src::Dns, "gm-ptp.regie.lan"),
+    (31, Src::Dns, "cam1-plateau.regie.lan"),
+    (118, Src::Mdns, "HDC-3500-4F2A.local"),
+    (121, Src::Dns, "videohub-12g.regie.lan"),
+    (121, Src::Mdns, "Blackmagic-Videohub.local"),
+    (150, Src::Netbios, "REAL-PC01"),
+    (151, Src::Mdns, "MacBook-Son.local"),
+    (200, Src::Dns, "mam-01.regie.lan"),
+];
+
+/// Les sysName LLDP des équipements, vus par le switch de gestion : (adresse, nom).
+const LLDP_NAMES: &[(u8, &str)] = &[(210, "AP-REGIE-01"), (124, "570IPG-X19")];
+
+/// Les baux vus par le snooping DHCP du switch de gestion (adresses).
+const LEASES: &[u8] = &[121, 124];
 
 /// L'encodeur est vu en Média A sur l'adresse de CAM 1 : un conflit.
 const ENCODER_A: &str = "192.168.10.31";
@@ -665,13 +693,25 @@ impl World {
                             want: format!("{}.{}", prefix(n), d.host),
                             seen,
                             at,
+                            mode: Mode::Auto,
                         },
                     )
                 })
                 .collect();
+            let mut ifs: BTreeMap<Net, Iface> = ifs;
+            if d.name == "Encodeur Lyon" {
+                // Un badge choisi à la main.
+                if let Some(g) = ifs.get_mut(&Net::G) {
+                    g.mode = Mode::Dhcp;
+                }
+            }
             inv.devices.push(Device {
                 id: format!("demo{i}"),
-                name: d.name.into(),
+                name: if UNNAMED.contains(&d.name) {
+                    String::new()
+                } else {
+                    d.name.into()
+                },
                 kind: d.kind.into(),
                 st2110: d.id > 0 || d.nets.len() > 1,
                 id2110: d.id,
@@ -704,6 +744,25 @@ impl World {
             }
         }
         v
+    }
+
+    /// Les noms que trouveraient le DNS inverse, le mDNS et le NetBIOS.
+    pub fn names(&self, targets: &[(Net, Ipv4Addr)]) -> Found {
+        let mut out = Found::new();
+        for &(net, ip) in targets {
+            for src in Src::LOOKUPS {
+                let name = (net == Net::G)
+                    .then(|| {
+                        FOUND
+                            .iter()
+                            .find(|(h, s, _)| ip.octets()[3] == *h && *s == src)
+                            .map(|(_, _, n)| crate::names::short(n.trim_end_matches(".local")))
+                    })
+                    .flatten();
+                out.push((ip, src, name));
+            }
+        }
+        out
     }
 
     /// Les flux du Core simulé (`/api/hardware/shared`).
@@ -767,6 +826,7 @@ impl World {
                 json!({"gm-clock-id": "ec:46:70:ff:fe:00:1a:2b", "parent-clock-id": "ec:46:70:ff:fe:00:1a:2b"})
             }
             "show lldp neighbors detail" => self.lldp(sw),
+            "show ip dhcp snooping binding" => self.snooping(sw),
             "show mac address-table" => self.macs(sw),
             "show system resources" => {
                 let cpu = 9.0
@@ -1023,14 +1083,44 @@ impl World {
         let mut rows = Vec::new();
         for (i, p) in sw.plugs.iter().enumerate() {
             match p {
-                Plug::Sw(name, port, mgmt) => rows.push(json!({"chassis_id": "003a.9c21.0001", "port_id": port.replace("Eth", "Ethernet"), "l_port_id": Self::port_name(i),
-                    "sys_name": name, "sys_desc": "Cisco Nexus Operating System (NX-OS) Software 10.4(3)", "mgmt_addr": mgmt})),
+                Plug::Sw(name, port, mgmt) => {
+                    // Le châssis : la MAC de gestion de ce switch.
+                    let chassis = DEVICES
+                        .iter()
+                        .find(|d| d.kind == "sw" && d.ip(Net::G) == *mgmt)
+                        .map(|d| dotted(d.mac))
+                        .unwrap_or_default();
+                    rows.push(json!({"chassis_id": chassis, "port_id": port.replace("Eth", "Ethernet"), "l_port_id": Self::port_name(i),
+                    "sys_name": name, "sys_desc": "Cisco Nexus Operating System (NX-OS) Software 10.4(3)", "mgmt_addr": mgmt}))
+                }
+                Plug::Dev(d, n) if sw.net == Net::G && DEVICES[*d].online() && LLDP_NAMES.iter().any(|(h, _)| *h == DEVICES[*d].host) => {
+                    let dev = &DEVICES[*d];
+                    let name = LLDP_NAMES.iter().find(|(h, _)| *h == dev.host).map(|x| x.1).unwrap_or_default();
+                    rows.push(json!({"chassis_id": dotted(&dev.mac(*n)), "port_id": "eth0", "l_port_id": Self::port_name(i),
+                        "sys_name": name, "sys_desc": "", "mgmt_addr": dev.ip(Net::G)}));
+                }
                 Plug::Dev(d, n) if DEVICES[*d].kind == "clk" => rows.push(json!({"chassis_id": dotted(&DEVICES[*d].mac(*n)), "port_id": dotted(&DEVICES[*d].mac(*n)),
                     "l_port_id": Self::port_name(i), "sys_name": "lantime-gm", "sys_desc": "Meinberg LANTIME M1000S", "mgmt_addr": DEVICES[*d].ip(Net::G)})),
                 _ => {}
             }
         }
         json!({"TABLE_nbor_detail": {"ROW_nbor_detail": rows}})
+    }
+
+    fn snooping(&self, sw: &Sw) -> Value {
+        if sw.net != Net::G {
+            return json!({});
+        }
+        let rows: Vec<Value> = DEVICES
+            .iter()
+            .filter(|d| LEASES.contains(&d.host) && d.online())
+            .map(|d| {
+                let port = Self::port_of(sw, DEVICES.iter().position(|x| std::ptr::eq(x, d)).unwrap_or(0)).map(Self::port_name).unwrap_or_default();
+                json!({"mac-addr": d.mac(Net::G), "ip-addr": d.ip(Net::G), "lease-sec": "86000", "type": "dhcp-snoop",
+                       "vlan-id": Self::vlan(sw), "interface": port.replace("Eth", "Ethernet")})
+            })
+            .collect();
+        json!({"TABLE_binding": {"ROW_binding": rows}})
     }
 
     fn macs(&self, sw: &Sw) -> Value {
@@ -1123,5 +1213,34 @@ mod tests {
             w.scan().iter().filter(|s| s.net == Net::G).count(),
             DEVICES.iter().filter(|d| d.online()).count()
         );
+    }
+
+    #[test]
+    fn simulated_names_and_leases() {
+        let w = World::new();
+        let mut inv = w.inventory();
+        let seen = w.scan();
+        inv.observe(&seen, now_ms());
+        let targets: Vec<_> = seen.iter().map(|s| (s.net, s.ip)).collect();
+        inv.apply_names(&w.names(&targets));
+        let mut lldp = Vec::new();
+        for sw in ["spine-a", "gestion"] {
+            let v = json_of(&w.run(sw, "show lldp neighbors detail | json").unwrap()).unwrap();
+            lldp.extend(crate::nxos::lldp(&v));
+        }
+        inv.lldp_names(&lldp);
+        let by_ip = |ip: &str| inv.devices.iter().find(|d| d.mgmt_ip() == ip).unwrap();
+        assert_eq!(by_ip("10.0.0.6").label(), "lantime-gm");
+        assert_eq!(by_ip("10.0.0.6").found[&Src::Dns], "gm-ptp");
+        assert_eq!(by_ip("10.0.0.118").label(), "HDC-3500-4F2A");
+        assert_eq!(by_ip("10.0.0.150").label(), "REAL-PC01");
+        assert_eq!(by_ip("10.0.0.210").label(), "AP-REGIE-01");
+        assert_eq!(by_ip("10.0.0.31").label(), "CAM 1 Plateau");
+        let v = json_of(
+            &w.run("gestion", "show ip dhcp snooping binding | json")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(crate::nxos::dhcp_bindings(&v).len(), 2);
     }
 }

@@ -7,6 +7,7 @@ mod core;
 mod demo;
 mod inventory;
 mod multicast;
+mod names;
 mod nxos;
 mod oui;
 mod plan;
@@ -31,7 +32,7 @@ use std::{
     time::Duration,
 };
 
-use inventory::{Inventory, Net};
+use inventory::{Inventory, Lease, Leases, Net};
 use scan::NetInfo;
 use switches::{now_ms, Switches};
 use user::User;
@@ -61,6 +62,8 @@ pub struct App {
     pub scanning: AtomicBool,
     /// Les écritures de l'inventaire, une à la fois.
     pub write: Mutex<()>,
+    /// Les noms trouvés sur le réseau, gardés un moment.
+    pub names: names::Cache,
 }
 
 impl App {
@@ -74,6 +77,25 @@ impl App {
             return Some(w.shared());
         }
         self.core.shared().ok().map(|v| (*v).clone())
+    }
+
+    /// Les baux DHCP vus par le snooping des switchs joignables, par adresse.
+    pub fn leases(&self) -> Leases {
+        let defs = self.sw.defs.read().unwrap();
+        let states = self.sw.states.read().unwrap();
+        let mut out = Leases::new();
+        for d in defs.iter() {
+            let Some(st) = states.get(&d.id).filter(|s| s.reachable) else {
+                continue;
+            };
+            for b in &st.dhcp {
+                out.entry(b.ip.to_string()).or_insert_with(|| Lease {
+                    mac: b.mac.clone(),
+                    by: d.name.clone(),
+                });
+            }
+        }
+        out
     }
 
     /// Relit les réseaux du serveur (les rôles des cartes dans le Core).
@@ -145,20 +167,55 @@ impl App {
             }
         }
         self.save_inv();
+        // Les noms des adresses vues (pas celles du serveur).
+        let own: Vec<_> = nets.iter().filter_map(|n| n.ip).collect();
+        let targets: Vec<(Net, std::net::Ipv4Addr)> = seen
+            .iter()
+            .filter(|s| !own.contains(&s.ip))
+            .map(|s| (s.net, s.ip))
+            .collect();
+        let found = match &self.demo {
+            Some(w) => w.names(&targets),
+            None => names::discover(&targets, &nets, &self.names, now),
+        };
+        {
+            let _w = self.write.lock().unwrap();
+            self.inv.write().unwrap().apply_names(&found);
+        }
+        self.save_inv();
         self.scanning.store(false, Ordering::SeqCst);
-        tracing::info!("scan: {} addresses seen", seen.len());
+        tracing::info!(
+            "scan: {} addresses seen, {} names",
+            seen.len(),
+            found.iter().filter(|f| f.2.is_some()).count()
+        );
     }
 
-    /// Les ports où les équipements ont été trouvés, gardés pour quand ils disparaissent.
+    /// Les ports où les équipements ont été trouvés, gardés pour quand ils disparaissent ; les
+    /// noms LLDP vus par les switchs.
     pub fn learn_ports(&self) {
         let defs = self.sw.defs.read().unwrap().clone();
-        let attach = {
+        let leases = self.leases();
+        let (attach, lldp) = {
             let states = self.sw.states.read().unwrap();
             let inv = self.inv.read().unwrap();
-            let flags = inv.flags(now_ms(), ONLINE);
-            topology::build(&defs, &states, &inv, &flags).2
+            let flags = inv.flags(now_ms(), ONLINE, &leases);
+            // Les voisins dans l'ordre des switchs (le même nom à chaque passage).
+            let lldp: Vec<_> = defs
+                .iter()
+                .filter_map(|d| states.get(&d.id))
+                .flat_map(|s| s.lldp.iter().cloned())
+                .collect();
+            (topology::build(&defs, &states, &inv, &flags).2, lldp)
+        };
+        let named = {
+            let _w = self.write.lock().unwrap();
+            self.inv.write().unwrap().lldp_names(&lldp)
         };
         if attach.is_empty() {
+            if named {
+                self.save_inv();
+            }
             return;
         }
         {
@@ -293,6 +350,7 @@ async fn main() {
         nets: RwLock::new(Vec::new()),
         scanning: AtomicBool::new(false),
         write: Mutex::new(()),
+        names: names::Cache::default(),
     });
     tracing::info!(
         "Strata Network {} on {bind}, Core {core_url}{}",

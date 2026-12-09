@@ -1,0 +1,18 @@
+{
+  "TABLE_binding": {
+    "ROW_binding": [
+      {
+        "mac-addr": "7c:2e:0d:11:4e:02", "ip-addr": "10.0.0.121", "lease-sec": "85634",
+        "type": "dhcp-snoop", "vlan-id": "10", "interface": "Ethernet1/21"
+      },
+      {
+        "mac-addr": "00:02:c5:aa:12:aa", "ip-addr": "10.0.0.124", "lease-sec": "3170",
+        "type": "dhcp-snoop", "vlan-id": "10", "interface": "Ethernet1/22"
+      },
+      {
+        "mac-addr": "00:0f:9b:44:10:02", "ip-addr": "10.0.0.40", "lease-sec": "infinite",
+        "type": "static", "vlan-id": "10", "interface": "Ethernet1/9"
+      }
+    ]
+  }
+}

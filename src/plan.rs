@@ -21,11 +21,7 @@ pub fn emitters(inv: &Inventory) -> Vec<Emitter> {
         .filter(|d| d.st2110 && d.id2110 > 0)
         .map(|d| Emitter {
             key: d.id.clone(),
-            name: if d.name.is_empty() {
-                d.mac().to_string()
-            } else {
-                d.name.clone()
-            },
+            name: d.title(),
             id: d.id2110,
             runs: d.flows.clone(),
         })
@@ -281,7 +277,7 @@ pub fn deviations(
             };
             out.push(Deviation {
                 device: device.clone(),
-                name: d.map(|d| d.name.clone()).unwrap_or_default(),
+                name: d.map(|d| d.label().to_string()).unwrap_or_default(),
                 part,
                 seen_a: a.get(k).copied(),
                 seen_b: b.get(k).copied(),

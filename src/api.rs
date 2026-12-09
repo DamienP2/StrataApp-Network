@@ -18,8 +18,8 @@ use std::{
 
 use crate::{
     blocking, core,
-    inventory::{self, Assign, Device, Flags, Inventory, Net},
-    multicast,
+    inventory::{self, Assign, Device, Flags, Inventory, Mode, Net},
+    multicast, names,
     plan::{self, SeenGroup},
     switches::{now_ms, Role, Secret, SwState, SwitchDef},
     topology,
@@ -34,6 +34,7 @@ pub fn routes() -> Router<Arc<App>> {
             "/api/devices/{id}",
             put(update_device).delete(delete_device),
         )
+        .route("/api/devices/remove", post(remove_devices))
         .route("/api/scan", post(scan))
         .route("/api/dhcp/{format}", get(dhcp))
         .route("/api/switches", get(switches).post(create_switch))
@@ -111,11 +112,16 @@ fn device_view(d: &Device, f: &Flags, names: &HashMap<String, String>) -> Value 
     let ifs: BTreeMap<Net, Value> = d
         .ifs
         .iter()
-        .map(|(n, i)| (*n, json!({ "mac": i.mac, "ip": i.ip, "want": i.want, "seen": i.seen, "at": at_name(&i.at, names) })))
+        .map(|(n, i)| (*n, json!({ "mac": i.mac, "ip": i.ip, "want": i.want, "seen": i.seen, "at": at_name(&i.at, names), "mode": i.mode })))
         .collect();
+    let auto = match names::pick("", &d.found) {
+        (n, Some(src)) => json!({ "name": n, "src": src }),
+        _ => Value::Null,
+    };
     json!({
         "id": d.id,
         "name": d.name,
+        "auto": auto,
         "kind": if d.kind.is_empty() { "q" } else { d.kind.as_str() },
         "vendor": Inventory::vendor(d),
         "mac": d.mac(),
@@ -128,9 +134,11 @@ fn device_view(d: &Device, f: &Flags, names: &HashMap<String, String>) -> Value 
         "first": d.first,
         "online": f.online,
         "nofix": f.nofix,
+        "dhcp": f.dhcp,
         "conflict": f.conflict,
         "with": f.with,
         "cells": f.cells,
+        "dhcpBy": f.by,
         "ifs": ifs,
         "flows": d.flows.iter().map(|r| r.count).sum::<u32>(),
     })
@@ -143,8 +151,9 @@ async fn devices(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> 
         blocking(move || s2.refresh_nets()).await?;
     }
     let names = switch_names(&s);
+    let leases = s.leases();
     let inv = s.inv.read().unwrap();
-    let flags = inv.flags(now_ms(), ONLINE);
+    let flags = inv.flags(now_ms(), ONLINE, &leases);
     let list: Vec<Value> = inv
         .devices
         .iter()
@@ -188,6 +197,8 @@ struct DeviceIn {
     id2110: u32,
     assign: Assign,
     want: BTreeMap<Net, String>,
+    /// Le badge de chaque adresse : auto, fixed, dhcp.
+    modes: BTreeMap<Net, Mode>,
 }
 
 /// L'ID d'un autre émetteur que ces ID recouvrent.
@@ -244,7 +255,9 @@ fn apply(d: &mut Device, b: DeviceIn, inv: &Inventory) -> Result<(), String> {
         if want.is_empty() && !d.ifs.contains_key(&n) {
             continue;
         }
-        d.ifs.entry(n).or_default().want = want;
+        let i = d.ifs.entry(n).or_default();
+        i.want = want;
+        i.mode = b.modes.get(&n).copied().unwrap_or_default();
     }
     let mac = b.mac.trim();
     if !mac.is_empty() {
@@ -320,24 +333,63 @@ async fn update_device(
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RemoveIn {
+    ids: Vec<String>,
+    /// Retirer aussi leurs flux du plan multicast.
+    flows: bool,
+}
+
+/// Retire des équipements ; refusé (409) si l'un a des flux et `flows` n'est pas demandé.
+fn remove_ids(s: &App, me: &User, b: RemoveIn) -> ApiResult<Json<Value>> {
+    manage(s, me)?;
+    let n = {
+        let _w = s.write.lock().unwrap();
+        let mut inv = s.inv.write().unwrap();
+        inv.remove(&b.ids, b.flows).map_err(|e| {
+            let code = if e == "no such device" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::CONFLICT
+            };
+            err(code, e)
+        })?
+    };
+    s.save_inv();
+    tracing::info!("{n} device(s) removed by {}: {}", me.name, b.ids.join(", "));
+    Ok(Json(json!({ "removed": n })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct DeleteQuery {
+    flows: Option<String>,
+}
+
 async fn delete_device(
     State(s): State<Arc<App>>,
     me: User,
     Path(id): Path<String>,
+    Query(q): Query<DeleteQuery>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
-    {
-        let _w = s.write.lock().unwrap();
-        let mut inv = s.inv.write().unwrap();
-        let n = inv.devices.len();
-        inv.devices.retain(|d| d.id != id);
-        if n == inv.devices.len() {
-            return Err(err(StatusCode::NOT_FOUND, "no such device"));
-        }
-    }
-    s.save_inv();
-    tracing::info!("device {id} removed by {}", me.name);
-    Ok(Json(json!({ "ok": true })))
+    let flows = q.flows.is_some_and(|f| f == "1" || f == "true");
+    remove_ids(
+        &s,
+        &me,
+        RemoveIn {
+            ids: vec![id],
+            flows,
+        },
+    )
+}
+
+async fn remove_devices(
+    State(s): State<Arc<App>>,
+    me: User,
+    Json(b): Json<RemoveIn>,
+) -> ApiResult<Json<Value>> {
+    remove_ids(&s, &me, b)
 }
 
 /// Les réservations DHCP, pour dnsmasq ou ISC dhcpd.
@@ -432,11 +484,7 @@ async fn switch(
         let mut m: HashMap<String, String> = HashMap::new();
         let mut ips: HashMap<String, String> = HashMap::new();
         for d in &inv.devices {
-            let name = if d.name.is_empty() {
-                d.mac().to_string()
-            } else {
-                d.name.clone()
-            };
+            let name = d.title();
             for i in d.ifs.values() {
                 if !i.mac.is_empty() {
                     m.insert(i.mac.clone(), name.clone());
@@ -696,8 +744,9 @@ async fn topo(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     see(&s, &me)?;
     let defs = s.sw.defs.read().unwrap().clone();
     let states = s.sw.states.read().unwrap();
+    let leases = s.leases();
     let inv = s.inv.read().unwrap();
-    let flags = inv.flags(now_ms(), ONLINE);
+    let flags = inv.flags(now_ms(), ONLINE, &leases);
     let (nodes, links, _) = topology::build(&defs, &states, &inv, &flags);
     Ok(Json(json!({ "nodes": nodes, "links": links })))
 }
@@ -739,7 +788,9 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
         .iter()
         .map(|e| {
             let r = e.reserved();
+            let d = inv.get(&e.key);
             json!({ "device": e.key, "name": e.name, "id": e.id, "reserved": [r.start(), r.end()], "runs": e.runs, "count": e.count(),
+                    "mac": d.map(|d| d.mac()).unwrap_or(""), "ip": d.map(|d| d.mgmt_ip()).unwrap_or(""),
                     "gaps": gaps.iter().filter(|g| g.device.as_deref() == Some(e.key.as_str())).count() })
         })
         .collect();
@@ -753,7 +804,7 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
         .devices
         .iter()
         .filter(|d| !(d.st2110 && d.id2110 > 0) && d.kind != "sw")
-        .map(|d| json!({ "id": d.id, "name": if d.name.is_empty() { d.mac() } else { d.name.as_str() } }))
+        .map(|d| json!({ "id": d.id, "name": d.title(), "mac": d.mac(), "ip": d.mgmt_ip() }))
         .collect();
     Ok(Json(json!({
         "emitters": emitters,
@@ -783,7 +834,7 @@ fn preview_of(inv: &Inventory, device: &str, part: u8, count: u32) -> Result<Val
     }
     let e = multicast::Emitter {
         key: d.id.clone(),
-        name: d.name.clone(),
+        name: d.title(),
         id: d.id2110,
         runs: d.flows.clone(),
     };

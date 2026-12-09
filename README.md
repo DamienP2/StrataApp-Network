@@ -7,9 +7,21 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   `management`, `media1`, `media2` réglés dans le Core, Matériel › Réseau). Ping ICMP « datagram »
   sans root (repli : connexion TCP), puis la table ARP du noyau pour les MAC ; constructeur d'après
   l'OUI. Les équipements hors ligne restent (dernier passage), ceux déclarés à la main aussi.
-  Le plan des IP fixes par réseau, ses écarts et ses conflits (une IP, deux MAC). Attribution
-  « Réservation DHCP » : export des réservations pour dnsmasq ou ISC dhcpd (pas de serveur DHCP
-  intégré) ; « Manuelle » : rien de plus.
+  Le plan des IP fixes par réseau, ses écarts et ses conflits (une IP, deux MAC). Badge de chaque
+  IP : « Fixe » (vue = déclarée), « Non fixée » (aucune IP fixe déclarée), « DHCP » seulement si
+  le DHCP snooping d'un Nexus a vu le bail (`show ip dhcp snooping binding`, même IP et même MAC) ;
+  un badge peut être choisi à la main (Auto | Fixe | DHCP), les écarts et conflits restent
+  signalés. Attribution « Réservation DHCP » : export des réservations pour dnsmasq ou ISC dhcpd
+  (pas de serveur DHCP intégré) ; « Manuelle » : rien de plus.
+- **Noms** : le nom saisi à la main passe avant tout ; sinon le sysName LLDP vu par les Nexus (MAC
+  du châssis ou du port, ou adresse de gestion annoncée), le DNS inverse (résolveur du système),
+  le mDNS (PTR `x.x.x.x.in-addr.arpa` vers 224.0.0.251:5353, réponse unicast, depuis l'adresse du
+  serveur sur ce réseau) puis le NetBIOS (node status, UDP 137). Sans root ; questions en
+  parallèle limitées, délai < 1 s, réponses gardées 30 min (10 min sans nom). Le registre NMOS
+  n'est pas utilisé : le Core ne l'expose pas aux plugins.
+- **Tableau** : colonnes déplaçables (glisser l'en-tête) et triables (clic) ; ordre et tri gardés
+  dans le navigateur, par utilisateur. Suppression d'un ou de plusieurs équipements (avec leurs
+  flux du plan s'ils en ont) ; encore sur le réseau, ils reviennent au scan suivant comme nouveaux.
 - **Switchs** : Cisco Nexus relevés en SSH toutes les 10 s (NX-OS, commandes `| json`) : version,
   interfaces et erreurs, groupes IGMP et routes multicast, PTP, voisins LLDP, table MAC,
   ressources, températures. Façade des ports, journal, coupure d'un port.
@@ -52,5 +64,7 @@ STRATA_NETWORK_DEMO=1 STRATA_NETWORK_DEV=1 STRATA_APP_DATA=data cargo run --rele
 ```
 
 `STRATA_NETWORK_DEMO=1` simule un réseau (5 switchs, une trentaine d'équipements) qui répond aux
-mêmes commandes NX-OS que de vrais switchs. `STRATA_NETWORK_DEV=1` : un utilisateur de
-développement sans le Core. Interface : `cd web && npm run dev` (http://localhost:5173).
+mêmes commandes NX-OS que de vrais switchs, avec des noms trouvés (LLDP, DNS, mDNS, NetBIOS) et
+des baux DHCP vus par le snooping. `STRATA_NETWORK_DEV=1` : un utilisateur de
+développement sans le Core. Interface : `cd web && npm run dev` (http://localhost:5173) ;
+`npm test` : le tri des colonnes.

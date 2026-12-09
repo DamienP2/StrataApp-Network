@@ -1,15 +1,18 @@
 // La page Équipements : ce que le scan voit sur les réseaux du serveur (gestion, média A, média B),
-// les équipements déclarés à la main, le plan des IP fixes, ses écarts et ses conflits.
-import { useEffect, useMemo, useState } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
+// les équipements déclarés à la main, le plan des IP fixes, ses écarts et ses conflits. Les colonnes
+// se déplacent (glisser l'en-tête) et se trient (clic) ; l'ordre et le tri sont gardés par personne.
+import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react';
+import { ArrowDown, ArrowUp, Download, Pin, RefreshCw, RotateCcw } from 'lucide-react';
 import { Dropdown, Field, Modal, Segmented, confirmDialog, openContextMenu, t, tc, toast } from '@strata/ui';
 import { api } from './api';
 import { friendly } from './errors';
 import { usePoll } from './poll';
-import type { Device, Devices as DevicesT, Me, Net, NetInfo } from './types';
+import { usePref } from './prefs';
+import { fixOrder, ipNum, move, sortBy, type SortKey } from './sort';
+import type { Device, Devices as DevicesT, Me, Mode, NameSrc, Net, NetInfo } from './types';
 import { BottomTabs, Dot, KINDS, KindIcon, Kpi, NETS, NetDot, ago, clock, download, kindName, netName } from './ui';
 
-type Filter = '' | '2110' | 'other' | 'new' | 'nofix' | 'conf' | 'off';
+type Filter = '' | '2110' | 'other' | 'new' | 'nofix' | 'dhcp' | 'conf' | 'off';
 
 function keep(d: Device, f: Filter): boolean {
   switch (f) {
@@ -21,6 +24,8 @@ function keep(d: Device, f: Filter): boolean {
       return !d.known;
     case 'nofix':
       return d.nofix;
+    case 'dhcp':
+      return d.dhcp;
     case 'conf':
       return d.conflict;
     case 'off':
@@ -30,31 +35,190 @@ function keep(d: Device, f: Filter): boolean {
   }
 }
 
+/** Les colonnes, dans l'ordre par défaut : les adresses d'abord. */
+type Col = Net | 'name' | 'type' | 'vendor' | 'mac' | 'id' | 'seen';
+const COLS: readonly Col[] = ['g', 'a', 'b', 'name', 'type', 'vendor', 'mac', 'id', 'seen'];
+interface Sort {
+  col: Col;
+  dir: 1 | -1;
+}
+
+const SRC: Record<NameSrc, string> = { lldp: 'LLDP', dns: 'DNS', mdns: 'mDNS', netbios: 'NetBIOS' };
+
+/** Le nom montré : saisi à la main, sinon trouvé sur le réseau. */
+const label = (d: Device) => d.name || d.auto?.name || '';
+const shownIp = (d: Device, n: Net) => d.ifs[n]?.ip || d.ifs[n]?.want || '';
+
+function sortKey(d: Device, c: Col): SortKey {
+  switch (c) {
+    case 'g':
+    case 'a':
+    case 'b':
+      return ipNum(shownIp(d, c));
+    case 'name':
+      return label(d) || null;
+    case 'type':
+      return d.kind === 'q' ? null : kindName(d.kind);
+    case 'vendor':
+      return d.vendor || null;
+    case 'mac':
+      return d.mac || null;
+    case 'id':
+      return d.st2110 && d.id2110 ? d.id2110 : null;
+    case 'seen':
+      return d.seen || null;
+  }
+}
+
+function colName(c: Col): string {
+  switch (c) {
+    case 'g':
+    case 'a':
+    case 'b':
+      return netName(c);
+    case 'name':
+      return t('Name');
+    case 'type':
+      return t('Type');
+    case 'vendor':
+      return t('Vendor');
+    case 'mac':
+      return 'MAC';
+    case 'id':
+      return t('ID 2110');
+    case 'seen':
+      return t('Seen');
+  }
+}
+
+/** Un badge choisi à la main (repère discret : l'épingle, « Manuel » en infobulle). */
+function ModeTag({ mode }: { mode: Mode }) {
+  return (
+    <span className="nw-tag nw-forced" title={tc('badge', 'Manual')}>
+      {mode === 'dhcp' ? 'DHCP' : t('Fixed')}
+      <Pin size={9} />
+    </span>
+  );
+}
+
 function IpCell({ d, n }: { d: Device; n: Net }) {
   const i = d.ifs[n];
   const cell = d.cells[n];
   if (cell === 'absent') return <span className="nw-tag warn">{t('Absent')}</span>;
-  const ip = i?.ip || i?.want || '';
+  const ip = shownIp(d, n);
   if (!ip) return <span className="nw-muted">—</span>;
+  const forced = i && i.mode && i.mode !== 'auto' ? <ModeTag mode={i.mode} /> : null;
   if (cell === 'conflict')
     return (
       <>
-        <span className="nw-mono nw-bad-text">{ip}</span> <span className="nw-tag bad">{t('Conflict')}</span>
-      </>
-    );
-  if (cell === 'dhcp')
-    return (
-      <>
-        <span className="nw-mono nw-t2">{ip}</span> <span className="nw-tag">DHCP</span>
+        <span className="nw-mono nw-bad-text">{ip}</span> <span className="nw-tag bad">{t('Conflict')}</span> {forced}
       </>
     );
   if (cell === 'diff')
     return (
       <span title={`${t('Fixed IP')} ${i?.want}`}>
-        <span className="nw-mono nw-t2">{ip}</span> <span className="nw-tag warn nw-mono">{i?.want}</span>
+        <span className="nw-mono nw-t2">{ip}</span> <span className="nw-tag warn nw-mono">{i?.want}</span> {forced}
       </span>
     );
-  return <span className="nw-mono">{ip}</span>;
+  if (cell === 'unset')
+    return (
+      <>
+        <span className="nw-mono nw-t2">{ip}</span> <span className="nw-tag">{t('Not fixed')}</span>
+      </>
+    );
+  if (cell === 'dhcp')
+    return (
+      <>
+        <span className="nw-mono nw-t2">{ip}</span>{' '}
+        {forced ?? (
+          <span className="nw-tag" title={`DHCP snooping · ${d.dhcpBy[n] ?? ''}`}>
+            DHCP
+          </span>
+        )}
+      </>
+    );
+  return (
+    <>
+      <span className="nw-mono">{ip}</span> {forced}
+    </>
+  );
+}
+
+function NameCell({ d }: { d: Device }) {
+  const auto = !d.name && d.auto;
+  return (
+    <span className="nw-st">
+      {label(d) ? <b className="nw-name">{label(d)}</b> : <span className="nw-muted">{t('No name')}</span>}
+      {auto && (
+        <small className="nw-src" title={SRC[auto.src]}>
+          {SRC[auto.src]}
+        </small>
+      )}
+      {!d.known && <span className="nw-tag new">{tc('tag', 'New')}</span>}
+    </span>
+  );
+}
+
+function cellOf(d: Device, c: Col, now: number): ReactNode {
+  switch (c) {
+    case 'g':
+    case 'a':
+    case 'b':
+      return <IpCell d={d} n={c} />;
+    case 'name':
+      return <NameCell d={d} />;
+    case 'type':
+      return (
+        <span className="nw-ty">
+          <KindIcon kind={d.kind} />
+          <span className="nw-t2">{kindName(d.kind)}</span>
+        </span>
+      );
+    case 'vendor':
+      return d.vendor ? <span className="nw-t2">{d.vendor}</span> : <span className="nw-muted">—</span>;
+    case 'mac':
+      return <span className="nw-mono nw-muted">{d.mac || '—'}</span>;
+    case 'id':
+      return d.st2110 && d.id2110 ? <span className="nw-mono">{d.id2110}</span> : <span className="nw-muted">—</span>;
+    case 'seen':
+      return <span className="nw-muted">{d.online ? t('just now') : ago(d.seen, now)}</span>;
+  }
+}
+
+/** Une case à cocher sobre (bordure neutre). */
+function Tick({ on, part, onChange, title }: { on: boolean; part?: boolean; onChange: (v: boolean) => void; title?: string }) {
+  return (
+    <input
+      type="checkbox"
+      className={`nw-tick ${part ? 'part' : ''}`}
+      checked={on}
+      title={title}
+      aria-label={title}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => onChange(e.target.checked)}
+    />
+  );
+}
+
+/** Retire des équipements, après confirmation ; s'ils ont des flux, avec eux ou rien. */
+async function removeDevices(list: Device[]): Promise<boolean> {
+  if (!list.length) return false;
+  const flows = list.reduce((n, d) => n + d.flows, 0);
+  const one = list.length === 1 ? label(list[0]) || list[0].mac || t('this device') : '';
+  const ok = await confirmDialog({
+    title: one ? t('Remove {name}?', { name: one }) : t('Remove {n} devices?', { n: list.length }),
+    message: flows ? t('{n} flows', { n: flows }) : undefined,
+    confirm: flows ? t('Remove with flows') : t('Remove'),
+    danger: true,
+  });
+  if (!ok) return false;
+  try {
+    await api('POST', '/api/devices/remove', { ids: list.map((d) => d.id), flows: flows > 0 });
+    return true;
+  } catch (e) {
+    toast(friendly(e), 'error');
+    return false;
+  }
 }
 
 export function Devices({ me, focus }: { me: Me; focus?: string }) {
@@ -63,7 +227,15 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
   const [filter, setFilter] = useState<Filter>('');
   const [open, setOpen] = useState<Device | 'new' | null>(null);
   const [sel, setSel] = useState<string | null>(focus ?? null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [savedOrder, setOrder] = usePref<Col[] | null>('devices.cols', null);
+  const [sort, setSort] = usePref<Sort | null>('devices.sort', null);
+  const [drag, setDrag] = useState<Col | null>(null);
+  const [over, setOver] = useState<{ col: Col; after: boolean } | null>(null);
+  const order = useMemo(() => fixOrder(savedOrder, COLS), [savedOrder]);
+  const custom = !!sort || order.some((c, i) => c !== COLS[i]);
   const devices = data?.devices ?? [];
+  const manage = me.rights.manage;
   useEffect(() => {
     if (!focus || !data) return;
     const d = data.devices.find((x) => x.id === focus);
@@ -72,8 +244,15 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
       setOpen(d);
     }
   }, [focus, data === null]);
+  // Les équipements retirés quittent la sélection.
+  useEffect(() => {
+    if (!data || !picked.size) return;
+    const ids = new Set(data.devices.map((d) => d.id));
+    if ([...picked].some((id) => !ids.has(id))) setPicked(new Set([...picked].filter((id) => ids.has(id))));
+  }, [data]);
   const inNet = devices.filter((d) => !net || d.ifs[net]);
-  const rows = inNet.filter((d) => keep(d, filter));
+  const kept = inNet.filter((d) => keep(d, filter));
+  const rows = sort && COLS.includes(sort.col) ? sortBy(kept, (d) => sortKey(d, sort.col), sort.dir) : kept;
   const count = (f: Filter) => inNet.filter((d) => keep(d, f)).length;
   const scan = async () => {
     try {
@@ -85,6 +264,21 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
   };
   const nets = data?.nets ?? [];
   const now = data?.now ?? Date.now();
+  const toggleSort = (c: Col) => setSort(sort?.col === c ? { col: c, dir: sort.dir === 1 ? -1 : 1 } : { col: c, dir: 1 });
+  const dropAt = (e: DragEvent, c: Col) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    return { col: c, after: e.clientX > r.left + r.width / 2 };
+  };
+  const pickedRows = rows.filter((d) => picked.has(d.id));
+  const allPicked = rows.length > 0 && pickedRows.length === rows.length;
+  const pickAll = (on: boolean) => {
+    const next = new Set(picked);
+    for (const d of rows) {
+      if (on) next.add(d.id);
+      else next.delete(d.id);
+    }
+    setPicked(next);
+  };
   return (
     <section className="nw-page">
       <div className="nw-bar">
@@ -104,6 +298,21 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
           })}
         </div>
         <div className="nw-sp" />
+        {manage && pickedRows.length > 0 && (
+          <button
+            type="button"
+            className="st-btn"
+            onClick={() =>
+              void removeDevices(pickedRows).then((ok) => {
+                if (!ok) return;
+                setPicked(new Set());
+                refresh();
+              })
+            }
+          >
+            {t('Remove')} <span className="nw-mono">{pickedRows.length}</span>
+          </button>
+        )}
         {data && data.scanned > 0 && <span className="nw-muted">{clock(data.scanned)}</span>}
         {data && data.dhcp > 0 && (
           <button
@@ -121,7 +330,7 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
             DHCP
           </button>
         )}
-        {me.rights.manage && (
+        {manage && (
           <>
             <button type="button" className="st-btn" onClick={() => setOpen('new')}>
               + {t('Device')}
@@ -142,52 +351,97 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
           <Kpi label={t('Conflicts')} value={count('conf')} />
         </div>
         <div className="nw-card">
-          <table>
+          <table className="nw-devs">
             <thead>
               <tr>
-                <th>{t('Name')}</th>
-                <th>{t('Type')}</th>
-                <th>{t('Vendor')}</th>
-                <th>MAC</th>
-                <th>{t('Management')}</th>
-                <th>{t('Media A')}</th>
-                <th>{t('Media B')}</th>
-                <th>{t('ID 2110')}</th>
-                <th>{t('Seen')}</th>
+                <th className="nw-lead">
+                  <span className="nw-st">
+                    {manage && <Tick on={allPicked} part={!allPicked && pickedRows.length > 0} onChange={pickAll} title={t('All')} />}
+                    {custom && (
+                      <button
+                        type="button"
+                        className="nw-reset"
+                        title={t('Default order')}
+                        aria-label={t('Default order')}
+                        onClick={() => {
+                          setOrder(null);
+                          setSort(null);
+                        }}
+                      >
+                        <RotateCcw size={11} />
+                      </button>
+                    )}
+                  </span>
+                </th>
+                {order.map((c) => (
+                  <th
+                    key={c}
+                    draggable
+                    data-col={c}
+                    className={`nw-th ${sort?.col === c ? 'sorted' : ''} ${drag === c ? 'drag' : ''} ${over?.col === c && drag !== c ? (over.after ? 'drop-r' : 'drop-l') : ''}`}
+                    onClick={() => toggleSort(c)}
+                    onDragStart={(e) => {
+                      setDrag(c);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', c);
+                    }}
+                    onDragOver={(e) => {
+                      if (!drag) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      const o = dropAt(e, c);
+                      if (o.col !== over?.col || o.after !== over?.after) setOver(o);
+                    }}
+                    onDragLeave={() => setOver((o) => (o?.col === c ? null : o))}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (drag) setOrder(move(order, drag, c, dropAt(e, c).after));
+                      setDrag(null);
+                      setOver(null);
+                    }}
+                    onDragEnd={() => {
+                      setDrag(null);
+                      setOver(null);
+                    }}
+                  >
+                    <span className="nw-thl">
+                      {(c === 'g' || c === 'a' || c === 'b') && <NetDot net={c} />}
+                      {colName(c)}
+                      {sort?.col === c && (sort.dir === 1 ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+                    </span>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {rows.map((d) => (
                 <tr
                   key={d.id}
-                  className={d.id === sel ? 'sel' : ''}
+                  className={`${d.id === sel ? 'sel' : ''} ${picked.has(d.id) ? 'picked' : ''}`}
                   onClick={() => {
                     setSel(d.id);
                     setOpen(d);
                   }}
                 >
-                  <td>
+                  <td className="nw-lead">
                     <span className="nw-st">
+                      {manage && (
+                        <Tick
+                          on={picked.has(d.id)}
+                          onChange={(on) => {
+                            const next = new Set(picked);
+                            if (on) next.add(d.id);
+                            else next.delete(d.id);
+                            setPicked(next);
+                          }}
+                        />
+                      )}
                       <Dot tone={d.online ? 'ok' : undefined} hollow={!d.seen} />
-                      {d.name ? <b className="nw-name">{d.name}</b> : <span className="nw-muted">{t('No name')}</span>}
-                      {!d.known && <span className="nw-tag new">{tc('tag', 'New')}</span>}
                     </span>
                   </td>
-                  <td>
-                    <span className="nw-ty">
-                      <KindIcon kind={d.kind} />
-                      <span className="nw-t2">{kindName(d.kind)}</span>
-                    </span>
-                  </td>
-                  <td className="nw-t2">{d.vendor || <span className="nw-muted">—</span>}</td>
-                  <td className="nw-mono nw-muted">{d.mac || '—'}</td>
-                  {NETS.map((n) => (
-                    <td key={n}>
-                      <IpCell d={d} n={n} />
-                    </td>
+                  {order.map((c) => (
+                    <td key={c}>{cellOf(d, c, now)}</td>
                   ))}
-                  <td className="nw-mono">{d.st2110 && d.id2110 ? d.id2110 : <span className="nw-muted">—</span>}</td>
-                  <td className="nw-muted">{d.online ? t('just now') : ago(d.seen, now)}</td>
                 </tr>
               ))}
             </tbody>
@@ -203,6 +457,7 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
           { value: 'other', label: t('Others'), count: count('other') },
           { value: 'new', label: t('New'), count: count('new') },
           { value: 'nofix', label: t('No fixed IP'), count: count('nofix') },
+          ...(count('dhcp') > 0 || filter === 'dhcp' ? [{ value: 'dhcp' as Filter, label: 'DHCP', count: count('dhcp') }] : []),
           { value: 'conf', label: t('Conflicts'), count: count('conf') },
           { value: 'off', label: t('Offline'), count: count('off') },
         ]}
@@ -212,7 +467,7 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
           d={open === 'new' ? null : open}
           all={devices}
           nets={nets}
-          readOnly={!me.rights.manage}
+          readOnly={!manage}
           onClose={() => setOpen(null)}
           onDone={() => {
             setOpen(null);
@@ -252,12 +507,13 @@ function DeviceDialog({ d, all, nets, readOnly, onClose, onDone }: { d: Device |
   };
   const [want, setWant] = useState<Record<Net, string>>({ g: suggest('g'), a: suggest('a'), b: suggest('b') });
   const [assign, setAssign] = useState<'dhcp' | 'manual'>(d?.assign ?? 'dhcp');
+  const [modes, setModes] = useState<Record<Net, Mode>>({ g: d?.ifs.g?.mode ?? 'auto', a: d?.ifs.a?.mode ?? 'auto', b: d?.ifs.b?.mode ?? 'auto' });
   const [busy, setBusy] = useState(false);
   const seenMac = !!d && d.seen > 0 && !!d.mac;
   const at = NETS.map((n) => d?.ifs[n]?.at).filter(Boolean) as string[];
   const save = async () => {
     setBusy(true);
-    const body = { name, kind, mac: seenMac ? '' : mac, st2110: st, id2110: st ? Number(id) || 0 : 0, assign, want };
+    const body = { name, kind, mac: seenMac ? '' : mac, st2110: st, id2110: st ? Number(id) || 0 : 0, assign, want, modes };
     try {
       if (d) await api('PUT', `/api/devices/${d.id}`, body);
       else await api('POST', '/api/devices', body);
@@ -268,18 +524,11 @@ function DeviceDialog({ d, all, nets, readOnly, onClose, onDone }: { d: Device |
     }
   };
   const remove = async () => {
-    if (!d) return;
-    if (!(await confirmDialog({ title: t('Remove {name}?', { name: d.name || d.mac || t('this device') }), confirm: t('Remove'), danger: true }))) return;
-    try {
-      await api('DELETE', `/api/devices/${d.id}`);
-      onDone();
-    } catch (e) {
-      toast(friendly(e), 'error');
-    }
+    if (d && (await removeDevices([d]))) onDone();
   };
   const title = (
     <span className="nw-mh">
-      <span>{d?.name || t('New device')}</span>
+      <span>{(d && label(d)) || t('New device')}</span>
       {d?.mac && <span className="nw-tag nw-mono">{d.mac}</span>}
       {d && !d.seen && <span className="nw-tag">{t('Never seen')}</span>}
     </span>
@@ -292,7 +541,7 @@ function DeviceDialog({ d, all, nets, readOnly, onClose, onDone }: { d: Device |
       onSubmit={readOnly ? undefined : () => void save()}
       footer={
         <>
-          {d && !fresh && !readOnly && (
+          {d && !readOnly && (
             <button type="button" className="st-btn" onClick={() => void remove()}>
               {t('Remove')}
             </button>
@@ -312,7 +561,10 @@ function DeviceDialog({ d, all, nets, readOnly, onClose, onDone }: { d: Device |
       <fieldset className="nw-form" disabled={readOnly}>
         <div className="nw-row3">
           <Field label={t('Name')}>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="CAM 5" autoFocus={!d} />
+            <span className="nw-named">
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder={d?.auto?.name || 'CAM 5'} autoFocus={!d} />
+              {d?.auto && !name && <small className="nw-src">{SRC[d.auto.src]}</small>}
+            </span>
           </Field>
           <Field label={t('Type')} group>
             <Dropdown value={kind} options={KINDS.map(([k, l]) => ({ value: k, label: t(l), icon: <KindIcon kind={k} size={14} /> }))} onChange={setKind} disabled={readOnly} />
@@ -351,9 +603,19 @@ function DeviceDialog({ d, all, nets, readOnly, onClose, onDone }: { d: Device |
                     {netName(n)}
                   </span>
                   <input className="nw-mono" value={want[n]} placeholder="—" onChange={(e) => setWant({ ...want, [n]: e.target.value })} />
-                  <span className={`nw-mono ${bad ? 'nw-bad-text' : 'nw-muted'}`} title={bad && d ? d.with.map((w) => all.find((x) => x.id === w)?.name || w).join(', ') : undefined}>
+                  <span className={`nw-mono ${bad ? 'nw-bad-text' : 'nw-muted'}`} title={bad && d ? d.with.join(', ') : undefined}>
                     {i?.ip || (d ? '—' : '')}
                   </span>
+                  <Segmented
+                    className="nw-mode"
+                    value={modes[n]}
+                    options={[
+                      { value: 'auto', label: t('Auto') },
+                      { value: 'fixed', label: t('Fixed') },
+                      { value: 'dhcp', label: 'DHCP' },
+                    ]}
+                    onChange={(v) => setModes({ ...modes, [n]: v })}
+                  />
                 </div>
               );
             })}

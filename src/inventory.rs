@@ -2,9 +2,17 @@
 //! main ; leurs adresses vues et leurs IP fixes voulues (le plan), sur les trois réseaux du serveur.
 //! Les écarts (IP vue ≠ IP voulue) et les conflits (une IP, deux équipements) se calculent ici.
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, net::Ipv4Addr, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::Ipv4Addr,
+    path::Path,
+};
 
-use crate::oui;
+use crate::{
+    names::{self, Src},
+    nxos::Neighbor,
+    oui,
+};
 
 /// Un réseau du serveur : Gestion, Média A (rouge), Média B (bleu).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -46,6 +54,25 @@ pub struct Iface {
     pub seen: u64,
     /// Le dernier port de switch où sa MAC a été apprise : `<switch>:<port>`.
     pub at: String,
+    /// Le badge choisi à la main (sinon calculé).
+    #[serde(skip_serializing_if = "Mode::is_auto")]
+    pub mode: Mode,
+}
+
+/// Le badge d'une adresse : calculé, ou choisi à la main.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Auto,
+    Fixed,
+    Dhcp,
+}
+
+impl Mode {
+    pub fn is_auto(&self) -> bool {
+        *self == Mode::Auto
+    }
 }
 
 impl Iface {
@@ -85,9 +112,39 @@ pub struct Device {
     pub flows: Vec<crate::multicast::Run>,
     /// Vu pour la première fois (ms).
     pub first: u64,
+    /// Les noms trouvés sur le réseau, par source (le nom saisi à la main passe avant).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub found: BTreeMap<Src, String>,
 }
 
 impl Device {
+    /// Le nom montré : celui saisi à la main, sinon le meilleur trouvé.
+    pub fn label(&self) -> &str {
+        names::pick(&self.name, &self.found).0
+    }
+
+    /// Le nom montré, sinon la MAC.
+    pub fn title(&self) -> String {
+        match self.label() {
+            "" => self.mac().to_string(),
+            n => n.to_string(),
+        }
+    }
+
+    /// L'IP de gestion : vue, sinon voulue.
+    pub fn mgmt_ip(&self) -> &str {
+        self.ifs
+            .get(&Net::G)
+            .map(|i| {
+                if i.ip.is_empty() {
+                    i.want.as_str()
+                } else {
+                    i.ip.as_str()
+                }
+            })
+            .unwrap_or("")
+    }
+
     pub fn iface(&self, n: Net) -> Option<&Iface> {
         self.ifs.get(&n).filter(|i| !i.is_empty())
     }
@@ -236,8 +293,9 @@ impl Inventory {
         self.scanned = now;
     }
 
-    /// Les écarts et les conflits de chaque équipement.
-    pub fn flags(&self, now: u64, window: u64) -> BTreeMap<String, Flags> {
+    /// Les écarts et les conflits de chaque équipement ; `leases` : les baux DHCP vus par le
+    /// snooping des switchs.
+    pub fn flags(&self, now: u64, window: u64, leases: &Leases) -> BTreeMap<String, Flags> {
         let online = |i: &Iface| i.seen > 0 && now.saturating_sub(i.seen) <= window;
         let mut out: BTreeMap<String, Flags> = BTreeMap::new();
         for d in &self.devices {
@@ -247,22 +305,20 @@ impl Inventory {
             };
             for n in d.nets() {
                 let i = d.ifs.get(&n).cloned().unwrap_or_default();
-                let st = if i.ip.is_empty() && i.want.is_empty() {
-                    // Un équipement ST 2110 en ligne sans rien sur ce réseau média.
-                    if n == Net::G || !f.online {
-                        Cell::None
-                    } else {
-                        Cell::Absent
+                let lease = leases
+                    .get(&i.ip)
+                    .filter(|l| !i.ip.is_empty() && (l.mac == i.mac || i.mac.is_empty()));
+                let st = cell(&i, n == Net::G || !f.online, lease.is_some());
+                if st == Cell::Dhcp && i.mode.is_auto() {
+                    if let Some(l) = lease {
+                        f.by.insert(n, l.by.clone());
                     }
-                } else if i.want.is_empty() {
-                    Cell::Dhcp
-                } else if !i.ip.is_empty() && i.ip != i.want {
-                    Cell::Diff
-                } else {
-                    Cell::Fixed
-                };
-                if matches!(st, Cell::Dhcp | Cell::Diff | Cell::Absent) {
+                }
+                if matches!(st, Cell::Unset | Cell::Dhcp | Cell::Diff | Cell::Absent) {
                     f.nofix = true;
+                }
+                if st == Cell::Dhcp {
+                    f.dhcp = true;
                 }
                 f.cells.insert(n, st);
             }
@@ -294,7 +350,7 @@ impl Inventory {
                         let f = out.get_mut(&d.id).unwrap();
                         f.conflict = true;
                         f.cells.insert(n, Cell::Conflict);
-                        let with = e.name.clone();
+                        let with = e.title();
                         if !f.with.contains(&with) {
                             f.with.push(with);
                         }
@@ -315,10 +371,9 @@ impl Inventory {
             for n in d.nets() {
                 if let Some(i) = d.ifs.get(&n) {
                     if !i.mac.is_empty() && i.want.parse::<Ipv4Addr>().is_ok() {
-                        let base = if d.name.is_empty() {
-                            format!("eq-{}", i.mac.replace(':', ""))
-                        } else {
-                            slug(&d.name)
+                        let base = match slug(d.label()) {
+                            s if s.is_empty() => format!("eq-{}", i.mac.replace(':', "")),
+                            s => s,
                         };
                         v.push((
                             n,
@@ -331,6 +386,76 @@ impl Inventory {
             }
         }
         v
+    }
+
+    /// Les noms trouvés au scan (DNS, mDNS, NetBIOS), rangés sur les équipements qui ont ces
+    /// adresses (la gestion d'abord, puis Média A, Média B) : un nom trouvé est gardé ; des
+    /// réponses toutes sans nom retirent l'ancien ; sans réponse, rien ne change.
+    pub fn apply_names(&mut self, found: &names::Found) {
+        let by: HashMap<(String, Src), &Option<String>> = found
+            .iter()
+            .map(|(ip, src, n)| ((ip.to_string(), *src), n))
+            .collect();
+        for d in &mut self.devices {
+            for src in Src::LOOKUPS {
+                let answers: Vec<&Option<String>> = Net::ALL
+                    .iter()
+                    .filter_map(|n| d.ifs.get(n))
+                    .filter_map(|i| by.get(&(i.ip.clone(), src)).copied())
+                    .collect();
+                match answers.iter().find_map(|a| a.as_ref()) {
+                    Some(n) => {
+                        d.found.insert(src, n.clone());
+                    }
+                    None if !answers.is_empty() => {
+                        d.found.remove(&src);
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// Les sysName LLDP vus par les switchs, rangés sur les équipements : par la MAC du châssis
+    /// ou du port, sinon par l'adresse de gestion annoncée. Vrai si un nom a changé.
+    pub fn lldp_names(&mut self, neighbors: &[Neighbor]) -> bool {
+        let mut changed = false;
+        for d in &mut self.devices {
+            let hit = neighbors.iter().find(|n| {
+                let macs = [crate::nxos::mac(&n.chassis), crate::nxos::mac(&n.port)];
+                let by_mac = d
+                    .ifs
+                    .values()
+                    .any(|i| !i.mac.is_empty() && macs.iter().flatten().any(|m| *m == i.mac));
+                let by_ip = n.mgmt.is_some_and(|ip| {
+                    let ip = ip.to_string();
+                    d.ifs.values().any(|i| i.ip == ip)
+                });
+                !names::short(&n.name).is_empty() && (by_mac || by_ip)
+            });
+            if let Some(n) = hit {
+                let name = names::short(&n.name);
+                if d.found.get(&Src::Lldp) != Some(&name) {
+                    d.found.insert(Src::Lldp, name);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Retire des équipements (leur ID 2110, leurs IP fixes et leurs flux avec eux). Refusé si
+    /// l'un a des flux dans le plan et `flows` est faux : (ids inconnus, flux qui retiennent).
+    pub fn remove(&mut self, ids: &[String], flows: bool) -> Result<usize, String> {
+        for id in ids {
+            let d = self.get(id).ok_or("no such device")?;
+            if !flows && !d.flows.is_empty() {
+                return Err("this device has flows".into());
+            }
+        }
+        let n = self.devices.len();
+        self.devices.retain(|d| !ids.contains(&d.id));
+        Ok(n - self.devices.len())
     }
 
     /// Le constructeur d'un équipement (d'après ses MAC).
@@ -349,9 +474,11 @@ impl Inventory {
 pub enum Cell {
     /// Rien sur ce réseau (gestion).
     None,
-    /// L'IP vue est l'IP voulue (ou pas encore vue).
+    /// L'IP vue est l'IP voulue (ou pas encore vue), ou « Fixe » choisi à la main.
     Fixed,
-    /// Vue sans IP fixe dans le plan.
+    /// Vue sans IP fixe dans le plan (on ne sait pas comment elle l'a eue).
+    Unset,
+    /// Donnée par DHCP : vue par le snooping d'un switch, ou choisi à la main.
     Dhcp,
     /// Vue à une autre adresse que celle voulue.
     Diff,
@@ -366,10 +493,44 @@ pub enum Cell {
 pub struct Flags {
     pub online: bool,
     pub nofix: bool,
+    /// Une adresse au moins en DHCP.
+    pub dhcp: bool,
     pub conflict: bool,
     /// Les équipements avec qui il est en conflit.
     pub with: Vec<String>,
     pub cells: BTreeMap<Net, Cell>,
+    /// Le switch dont le snooping DHCP a vu le bail, par réseau.
+    pub by: BTreeMap<Net, String>,
+}
+
+/// Un bail DHCP vu par le snooping d'un switch : la MAC qui l'a, le switch qui l'a vu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lease {
+    pub mac: String,
+    pub by: String,
+}
+
+/// Les baux par adresse.
+pub type Leases = HashMap<String, Lease>;
+
+/// L'état d'une adresse. Les conflits et l'écart (IP vue ≠ IP fixe déclarée) passent avant le
+/// badge ; le badge choisi à la main passe avant celui calculé ; calculé : Fixe si l'IP vue est
+/// l'IP fixe, DHCP si le snooping l'a vue, sinon Non fixée. `quiet` : rien sur ce réseau n'est
+/// une absence à signaler (la gestion, ou hors ligne).
+pub fn cell(i: &Iface, quiet: bool, leased: bool) -> Cell {
+    if i.ip.is_empty() && i.want.is_empty() {
+        return if quiet { Cell::None } else { Cell::Absent };
+    }
+    if !i.ip.is_empty() && !i.want.is_empty() && i.ip != i.want {
+        return Cell::Diff;
+    }
+    match i.mode {
+        Mode::Fixed => Cell::Fixed,
+        Mode::Dhcp => Cell::Dhcp,
+        Mode::Auto if !i.want.is_empty() => Cell::Fixed,
+        Mode::Auto if leased => Cell::Dhcp,
+        Mode::Auto => Cell::Unset,
+    }
 }
 
 /// Un nom pour un fichier de configuration : minuscules, chiffres, tirets.
@@ -432,7 +593,7 @@ mod tests {
             ip: ip.into(),
             want: want.into(),
             seen: if ip.is_empty() { 0 } else { 1000 },
-            at: String::new(),
+            ..Iface::default()
         };
         let mut ifs = BTreeMap::new();
         ifs.insert(Net::G, iface(g));
@@ -516,7 +677,7 @@ mod tests {
             ("00:0b:72:30:bb:02", "10.0.0.61", "10.0.0.60"),
             ("", "", "192.168.10.60"),
         ));
-        // Sans IP voulue : DHCP ; rien sur B : absent.
+        // Sans IP voulue : non fixée ; rien sur B : absent.
         inv.devices.push(dev(
             "new",
             ("08:00:46:a1:01:19", "10.0.0.118", ""),
@@ -527,7 +688,7 @@ mod tests {
             .push(dev("x", ("", "", "10.0.0.200"), ("", "", "")));
         inv.devices
             .push(dev("y", ("", "", "10.0.0.200"), ("", "", "")));
-        let f = inv.flags(1500, 600_000);
+        let f = inv.flags(1500, 600_000, &Leases::new());
         assert!(f["enc"].conflict && f["enc"].cells[&Net::A] == Cell::Conflict);
         assert_eq!(f["enc"].with, vec!["cam1"]);
         assert!(!f["cam1"].conflict);
@@ -535,12 +696,13 @@ mod tests {
         assert_eq!(f["cam1"].cells[&Net::B], Cell::Absent);
         assert!(f["cam1"].nofix);
         assert_eq!(f["mv"].cells[&Net::G], Cell::Diff);
-        assert_eq!(f["new"].cells[&Net::G], Cell::Dhcp);
+        assert_eq!(f["new"].cells[&Net::G], Cell::Unset);
+        assert!(f["new"].nofix && !f["new"].dhcp);
         assert_eq!(f["new"].cells[&Net::A], Cell::Absent);
         assert!(f["x"].conflict && f["y"].conflict);
         assert!(f["cam1"].online);
         // Plus vu depuis longtemps : hors ligne, plus de conflit de vue.
-        let f = inv.flags(10_000_000, 600_000);
+        let f = inv.flags(10_000_000, 600_000, &Leases::new());
         assert!(!f["cam1"].online);
         assert!(!f["enc"].conflict);
     }
@@ -568,5 +730,186 @@ mod tests {
         );
         assert!(isc(&r).contains("host cam-1-plateau-a {\n  hardware ethernet 08:00:46:a1:01:12;\n  fixed-address 192.168.10.31;\n}"));
         assert_eq!(slug("Mélangeur 2 · régie"), "melangeur-2-regie");
+    }
+
+    #[test]
+    fn badge_priority() {
+        let i = |ip: &str, want: &str, mode: Mode| Iface {
+            mac: "7c:2e:0d:11:4e:02".into(),
+            ip: ip.into(),
+            want: want.into(),
+            seen: 1000,
+            mode,
+            ..Iface::default()
+        };
+        // Auto : Fixe si l'IP vue est l'IP fixe, Écart sinon, DHCP seulement par le snooping,
+        // sinon Non fixée.
+        assert_eq!(
+            cell(&i("10.0.0.5", "10.0.0.5", Mode::Auto), true, false),
+            Cell::Fixed
+        );
+        assert_eq!(
+            cell(&i("10.0.0.5", "10.0.0.5", Mode::Auto), true, true),
+            Cell::Fixed
+        );
+        assert_eq!(
+            cell(&i("10.0.0.6", "10.0.0.5", Mode::Auto), true, false),
+            Cell::Diff
+        );
+        assert_eq!(cell(&i("10.0.0.6", "", Mode::Auto), true, true), Cell::Dhcp);
+        assert_eq!(
+            cell(&i("10.0.0.6", "", Mode::Auto), true, false),
+            Cell::Unset
+        );
+        // Choisi à la main : tel quel, sauf l'écart, qui reste signalé.
+        assert_eq!(
+            cell(&i("10.0.0.6", "", Mode::Fixed), true, true),
+            Cell::Fixed
+        );
+        assert_eq!(
+            cell(&i("10.0.0.6", "", Mode::Dhcp), true, false),
+            Cell::Dhcp
+        );
+        assert_eq!(
+            cell(&i("10.0.0.5", "10.0.0.5", Mode::Dhcp), true, false),
+            Cell::Dhcp
+        );
+        assert_eq!(
+            cell(&i("10.0.0.6", "10.0.0.5", Mode::Fixed), true, false),
+            Cell::Diff
+        );
+        assert_eq!(cell(&i("", "", Mode::Fixed), false, false), Cell::Absent);
+
+        // Dans le tableau : le snooping (même MAC) donne DHCP et son switch ; un conflit passe
+        // avant un badge choisi à la main.
+        let mut inv = Inventory::default();
+        let mut a = dev("a", ("7c:2e:0d:11:4e:02", "10.0.0.121", ""), ("", "", ""));
+        a.st2110 = false;
+        let mut b = dev("b", ("00:02:c5:aa:12:aa", "10.0.0.124", ""), ("", "", ""));
+        b.st2110 = false;
+        b.ifs.get_mut(&Net::G).unwrap().mode = Mode::Fixed;
+        let mut c = dev(
+            "c",
+            ("00:02:c5:aa:12:ab", "10.0.0.130", "10.0.0.124"),
+            ("", "", ""),
+        );
+        c.st2110 = false;
+        c.ifs.get_mut(&Net::G).unwrap().mode = Mode::Dhcp;
+        inv.devices.extend([a, b, c]);
+        let mut leases = Leases::new();
+        leases.insert(
+            "10.0.0.121".into(),
+            Lease {
+                mac: "7c:2e:0d:11:4e:02".into(),
+                by: "Gestion".into(),
+            },
+        );
+        // Un bail pour une autre MAC ne compte pas.
+        leases.insert(
+            "10.0.0.124".into(),
+            Lease {
+                mac: "08:00:46:a1:01:19".into(),
+                by: "Gestion".into(),
+            },
+        );
+        let f = inv.flags(1500, 600_000, &leases);
+        assert_eq!(f["a"].cells[&Net::G], Cell::Dhcp);
+        assert_eq!(f["a"].by[&Net::G], "Gestion");
+        assert!(f["a"].dhcp && f["a"].nofix);
+        // Fixe choisi à la main, mais une autre fiche veut cette IP : le conflit reste.
+        assert_eq!(f["b"].cells[&Net::G], Cell::Conflict);
+        assert_eq!(f["c"].cells[&Net::G], Cell::Diff);
+        assert!(f["c"].nofix);
+        assert!(!f["a"].by.contains_key(&Net::A));
+    }
+
+    #[test]
+    fn removing_frees_id_ips_and_flows() {
+        let mut inv = Inventory::default();
+        let mut cam = dev(
+            "cam1",
+            ("08:00:46:a1:01:11", "10.0.0.31", "10.0.0.31"),
+            ("08:00:46:a1:01:12", "192.168.10.31", "192.168.10.31"),
+        );
+        cam.id2110 = 23;
+        cam.flows = vec![crate::multicast::Run {
+            part: 20,
+            count: 12,
+        }];
+        inv.devices.push(cam);
+        let mut other = dev("cam2", ("", "", "10.0.0.31"), ("", "", ""));
+        other.id2110 = 0;
+        inv.devices.push(other);
+        assert!(inv.flags(1500, 600_000, &Leases::new())["cam2"].conflict);
+        assert_eq!(crate::plan::emitters(&inv).len(), 1);
+        // Des flux : refusé sans les retirer aussi.
+        assert_eq!(
+            inv.remove(&["cam1".to_string()], false),
+            Err("this device has flows".to_string())
+        );
+        assert_eq!(inv.devices.len(), 2);
+        assert!(inv.remove(&["nope".to_string()], true).is_err());
+        assert_eq!(inv.remove(&["cam1".to_string()], true), Ok(1));
+        // Son ID, ses IP fixes et ses flux sont libres.
+        assert!(crate::plan::emitters(&inv).is_empty());
+        assert!(!inv.flags(1500, 600_000, &Leases::new())["cam2"].conflict);
+        assert!(inv.reservations().iter().all(|r| r.3 != "192.168.10.31"));
+        // Revu au scan suivant : un nouvel équipement.
+        inv.observe(&[seen(Net::G, "10.0.0.77", "08:00:46:a1:01:11")], 9000);
+        let back = inv
+            .devices
+            .iter()
+            .find(|d| d.mac() == "08:00:46:a1:01:11")
+            .unwrap();
+        assert!(!back.known && back.id2110 == 0 && back.flows.is_empty());
+    }
+
+    #[test]
+    fn found_names() {
+        let mut inv = Inventory::default();
+        let mut d = dev(
+            "x",
+            ("18:66:da:31:02:10", "10.0.0.150", ""),
+            ("18:66:da:31:02:11", "192.168.10.150", ""),
+        );
+        d.name.clear();
+        inv.devices.push(d);
+        let g: Ipv4Addr = "10.0.0.150".parse().unwrap();
+        let a: Ipv4Addr = "192.168.10.150".parse().unwrap();
+        inv.apply_names(&vec![
+            (g, Src::Dns, None),
+            (a, Src::Dns, Some("media-150".into())),
+            (g, Src::Netbios, Some("REAL-PC01".into())),
+        ]);
+        assert_eq!(inv.devices[0].label(), "media-150");
+        // Le DNS ne répond plus rien : son nom part ; sans réponse du tout, rien ne change.
+        inv.apply_names(&vec![(g, Src::Dns, None), (a, Src::Dns, None)]);
+        assert_eq!(inv.devices[0].label(), "REAL-PC01");
+        inv.apply_names(&vec![]);
+        assert_eq!(inv.devices[0].label(), "REAL-PC01");
+        // Le LLDP (MAC du châssis à points) passe avant ; le nom saisi avant tout.
+        let n = Neighbor {
+            local: "Eth1/7".into(),
+            name: "real-pc01.regie.lan".into(),
+            chassis: "1866.da31.0210".into(),
+            ..Neighbor::default()
+        };
+        assert!(inv.lldp_names(std::slice::from_ref(&n)));
+        assert!(!inv.lldp_names(&[n]));
+        assert_eq!(inv.devices[0].label(), "real-pc01");
+        // Par l'adresse de gestion annoncée.
+        let mut inv2 = inv.clone();
+        inv2.devices[0].found.clear();
+        let m = Neighbor {
+            local: "Eth1/8".into(),
+            name: "SW-X".into(),
+            mgmt: Some(g),
+            ..Neighbor::default()
+        };
+        assert!(inv2.lldp_names(&[m]));
+        assert_eq!(inv2.devices[0].label(), "SW-X");
+        inv.devices[0].name = "Poste réalisateur".into();
+        assert_eq!(inv.devices[0].label(), "Poste réalisateur");
+        assert_eq!(slug(inv.devices[0].label()), "poste-realisateur");
     }
 }

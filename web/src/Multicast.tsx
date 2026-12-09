@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Radio } from 'lucide-react';
 import { Dropdown, Empty, Field, Modal, openContextMenu, t, tn, toast } from '@strata/ui';
 import { api } from './api';
+import { DevicePick } from './DevicePick';
 import { friendly } from './errors';
 import { usePoll } from './poll';
 import type { Deviation, Emitter, Mcast, Me, Preview, Problem } from './types';
@@ -99,10 +100,12 @@ export function Multicast({ me }: { me: Me }) {
       {flow && e && data && (
         <FlowDialog
           e={e}
+          emitters={emitters}
           parts={data.parts}
           onClose={() => setFlow(false)}
-          onDone={() => {
+          onDone={(id) => {
             setFlow(false);
+            setSel(id);
             refresh();
           }}
         />
@@ -296,7 +299,9 @@ function Gaps({ devs, manage, onFix }: { devs: Deviation[]; manage: boolean; onF
   );
 }
 
-function FlowDialog({ e, parts, onClose, onDone }: { e: Emitter; parts: number[]; onClose: () => void; onDone: () => void }) {
+function FlowDialog({ e: first, emitters, parts, onClose, onDone }: { e: Emitter; emitters: Emitter[]; parts: number[]; onClose: () => void; onDone: (device: string) => void }) {
+  const [dev, setDev] = useState(first.device);
+  const e = emitters.find((x) => x.device === dev) ?? first;
   const [part, setPart] = useState(String(parts[0] ?? 20));
   const [count, setCount] = useState('2');
   const n = Math.max(1, Math.min(5000, Number(count) || 1));
@@ -308,7 +313,7 @@ function FlowDialog({ e, parts, onClose, onDone }: { e: Emitter; parts: number[]
     setBusy(true);
     try {
       await api('POST', '/api/multicast/flows', { device: e.device, part: Number(part), count: n });
-      onDone();
+      onDone(e.device);
     } catch (err) {
       toast(friendly(err), 'error');
       setBusy(false);
@@ -340,6 +345,9 @@ function FlowDialog({ e, parts, onClose, onDone }: { e: Emitter; parts: number[]
         </>
       }
     >
+      <Field label={t('Emitter')} group>
+        <DevicePick value={dev} items={emitters.map((x) => ({ id: x.device, name: x.name, mac: x.mac, ip: x.ip }))} onChange={setDev} />
+      </Field>
       <div className="nw-row3">
         <Field label={t('Standard')} group>
           <Dropdown value={part} options={parts.map((x) => ({ value: String(x), label: `2110-${x} · ${t(PART_NAME[x] ?? '')}` }))} onChange={setPart} />
@@ -421,9 +429,9 @@ function EmitterDialog({ data, onClose, onDone }: { data: Mcast; onClose: () => 
         </>
       }
     >
-      <div className="nw-row2">
+      <div className="nw-row-pick">
         <Field label={t('Device')} group>
-          <Dropdown value={device} options={data.candidates.map((c) => ({ value: c.id, label: c.name }))} onChange={setDevice} placeholder="—" />
+          <DevicePick value={device} items={data.candidates} onChange={setDevice} />
         </Field>
         <Field label="ID">
           <input className="nw-mono" value={id} inputMode="numeric" onChange={(ev) => setId(ev.target.value.replace(/\D/g, ''))} />

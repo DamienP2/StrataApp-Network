@@ -13,7 +13,7 @@ use std::{
 use crate::{
     demo::World,
     inventory::Net,
-    nxos::{self, Group, MacEntry, Neighbor, Ptp, Version},
+    nxos::{self, Binding, Group, MacEntry, Neighbor, Ptp, Version},
     ssh::{self, Login, Ssh},
     store,
 };
@@ -130,6 +130,8 @@ pub struct SwState {
     pub ptp: Ptp,
     pub lldp: Vec<Neighbor>,
     pub macs: Vec<MacEntry>,
+    /// Les baux vus par le DHCP snooping (vide sans snooping).
+    pub dhcp: Vec<Binding>,
     pub cpu: Option<f64>,
     pub mem: Option<f64>,
     pub temp: Option<f64>,
@@ -332,6 +334,7 @@ pub fn assemble(out: &HashMap<&str, Value>, prev: &SwState, now: u64) -> SwState
     }
     st.lldp = nxos::lldp(get("show lldp neighbors detail"));
     st.macs = nxos::macs(get("show mac address-table"));
+    st.dhcp = nxos::dhcp_bindings(get("show ip dhcp snooping binding"));
     (st.cpu, st.mem) = nxos::resources(get("show system resources"));
     st.temp = nxos::temperature(get("show environment temperature"));
     for e in events {

@@ -1,6 +1,10 @@
 // Ce que renvoie le serveur de Network.
 export type Net = 'g' | 'a' | 'b';
-export type Cell = 'none' | 'fixed' | 'dhcp' | 'diff' | 'conflict' | 'absent';
+export type Cell = 'none' | 'fixed' | 'unset' | 'dhcp' | 'diff' | 'conflict' | 'absent';
+/** Le badge d'une adresse : calculé, ou choisi à la main. */
+export type Mode = 'auto' | 'fixed' | 'dhcp';
+/** D'où vient un nom trouvé sur le réseau. */
+export type NameSrc = 'lldp' | 'dns' | 'mdns' | 'netbios';
 
 export interface Me {
   user: { id: string; name: string; display: string; admin: boolean; lang: string; theme: string };
@@ -27,11 +31,15 @@ export interface IfaceView {
   want: string;
   seen: number;
   at: string;
+  mode: Mode;
 }
 
 export interface Device {
   id: string;
+  /** Le nom saisi à la main ("" : aucun). */
   name: string;
+  /** Le nom trouvé sur le réseau. */
+  auto: { name: string; src: NameSrc } | null;
   kind: string;
   vendor: string;
   mac: string;
@@ -44,9 +52,12 @@ export interface Device {
   first: number;
   online: boolean;
   nofix: boolean;
+  dhcp: boolean;
   conflict: boolean;
   with: string[];
   cells: Partial<Record<Net, Cell>>;
+  /** Le switch dont le snooping DHCP a vu le bail. */
+  dhcpBy: Partial<Record<Net, string>>;
   ifs: Partial<Record<Net, IfaceView>>;
   flows: number;
 }
@@ -177,6 +188,8 @@ export interface Run {
 export interface Emitter {
   device: string;
   name: string;
+  mac: string;
+  ip: string;
   id: number;
   reserved: [number, number];
   runs: Run[];
@@ -225,7 +238,7 @@ export interface Mcast {
   problems: Problem[];
   deviations: Deviation[];
   total: number;
-  candidates: { id: string; name: string }[];
+  candidates: { id: string; name: string; mac: string; ip: string }[];
   freeId: number;
   parts: number[];
   core: boolean;

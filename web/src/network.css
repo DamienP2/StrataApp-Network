@@ -69,6 +69,31 @@ body { background: var(--bg); }
 .nw-ty { display: inline-flex; gap: 8px; align-items: center; }
 .nw-ty svg { color: var(--text-2); flex: none; }
 .nw-ab { display: inline-flex; align-items: center; gap: 5px; }
+.nw-src { font-size: 10px; font-weight: 500; color: var(--text-3); letter-spacing: 0.02em; }
+.nw-forced { display: inline-flex; align-items: center; gap: 3px; }
+.nw-forced svg { color: var(--text-3); }
+
+/* Équipements : colonnes déplaçables et triables, sélection */
+.nw-devs .nw-lead { width: 1%; padding-right: 2px; }
+.nw-devs th.nw-th { cursor: pointer; user-select: none; }
+.nw-devs th.nw-th:hover, .nw-devs th.sorted { color: var(--text-2); }
+.nw-devs th.drag { opacity: 0.45; }
+.nw-devs th.drop-l { box-shadow: inset 2px 0 0 var(--text-3); }
+.nw-devs th.drop-r { box-shadow: inset -2px 0 0 var(--text-3); }
+.nw-thl { display: inline-flex; align-items: center; gap: 5px; }
+.nw-reset { border: 0; background: none; color: var(--text-3); cursor: pointer; padding: 2px; display: grid; place-items: center; border-radius: 4px; }
+.nw-reset:hover { color: var(--text); background: var(--panel-3); }
+.nw-tick { appearance: none; width: 14px; height: 14px; min-height: 0; margin: 0; padding: 0; border: 1px solid var(--line-2); border-radius: 4px; background: var(--panel-2); cursor: pointer; flex: none; }
+.nw-tick:hover { border-color: var(--text-3); }
+.nw-tick:checked { background: var(--text-2); box-shadow: inset 0 0 0 2px var(--panel-2); }
+.nw-tick.part { box-shadow: inset 0 0 0 4px var(--panel-2); background: var(--text-3); }
+.nw-card tbody tr.picked td { background: var(--panel-2); }
+.nw-named { position: relative; display: block; }
+.nw-named input { width: 100%; }
+.nw-named .nw-src { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.nw-pick-meta { font: 11px var(--mono); color: var(--text-3); margin-left: 8px; flex: none; white-space: nowrap; }
+.nw-pick .nw-pick-q { width: 100%; margin: 0 0 4px; }
+.nw-row-pick { display: grid; grid-template-columns: 1fr 110px; gap: 12px; }
 .nw-ab i { font: 700 10px var(--mono); color: var(--text-3); font-style: normal; }
 
 /* Onglets du bas (comme LiveCut) */
@@ -157,7 +182,8 @@ body { background: var(--bg); }
 .nw-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .nw-row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
 .nw-ifs { display: grid; gap: 8px; }
-.nw-ifr { display: grid; grid-template-columns: 130px 1fr 1fr; gap: 10px; align-items: center; }
+.nw-ifr { display: grid; grid-template-columns: 110px 1fr 1fr auto; gap: 10px; align-items: center; }
+.nw-ifr .nw-mode { align-self: center; }
 .nw-at { display: flex; flex-wrap: wrap; gap: 4px 12px; min-height: var(--h-control); align-items: center; }
 .nw-prev { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; max-height: 220px; overflow: auto; }
 .nw-prev td, .nw-prev th { padding: 7px 10px !important; }

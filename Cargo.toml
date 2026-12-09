@@ -1,7 +1,7 @@
 [package]
 name = "strata-network"
 description = "Strata Network : les équipements, les switchs, la topologie et le plan multicast ST 2110 d'une régie."
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "UNLICENSED"
 rust-version = "1.89"
@@ -19,6 +19,7 @@ ureq = { version = "3", default-features = false, features = ["json"] }
 # SSH vers les switchs, en Rust (pas de libssh2) ; chiffrement par ring.
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-cbc", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 socket2 = { version = "0.6", features = ["all"] }
+libc = "0.2"
 
 [profile.release]
 lto = "thin"

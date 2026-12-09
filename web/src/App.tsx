@@ -7,6 +7,7 @@ import { api } from './api';
 import { ServerClock } from './clock';
 import { Devices } from './Devices';
 import { Multicast } from './Multicast';
+import { setPrefUser } from './prefs';
 import { Switches } from './Switches';
 import { Topology } from './Topology';
 import type { Me } from './types';
@@ -39,6 +40,7 @@ export function App() {
       .then((m) => {
         setLang(m.user.lang || 'fr');
         if (m.user.theme) setTheme(m.user.theme as ThemePref);
+        setPrefUser(m.user.id || m.user.name);
         setMe(m);
       })
       .catch(() => setTimeout(() => location.reload(), 3000));

@@ -305,11 +305,7 @@ pub fn build(
             } else {
                 dev.kind.clone()
             },
-            name: if dev.name.is_empty() {
-                dev.mac().to_string()
-            } else {
-                dev.name.clone()
-            },
+            name: dev.title(),
             ip: ips.get(&Net::G).cloned().unwrap_or_default(),
             ips,
             net: None,
@@ -354,7 +350,7 @@ mod tests {
         }
         let mut inv = w.inventory();
         inv.observe(&w.scan(), crate::switches::now_ms());
-        let flags = inv.flags(crate::switches::now_ms(), 600_000);
+        let flags = inv.flags(crate::switches::now_ms(), 600_000, &Default::default());
         let (nodes, links, attach) = build(&defs, &states, &inv, &flags);
         assert!(attach
             .iter()
@@ -383,7 +379,7 @@ mod tests {
         assert!(cam_links
             .iter()
             .any(|l| l.to == "sw:gestion" && l.net == Net::G));
-        let gm = nodes.iter().find(|n| n.name == "Grandmaster PTP").unwrap();
+        let gm = nodes.iter().find(|n| n.kind == "clk").unwrap();
         assert!(links
             .iter()
             .any(|l| l.from == gm.id && l.to == "sw:spine-a" && l.net == Net::A));
