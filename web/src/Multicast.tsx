@@ -1,15 +1,17 @@
 // La page Multicast : le plan d'adressage ST 2110 par émetteur (239.{E}{R}.{ID}.{F}, port =
-// partie × 1000), l'ajout de flux avec aperçu, un émetteur modifié (nom, ID, flux par norme) ou
-// retiré du plan, l'export CSV et les écarts vus sur les switchs.
-import { useEffect, useState, type MouseEvent } from 'react';
+// partie × 1000), une ligne par n° de flux (vidéo, audio, données côte à côte, chaque ligne
+// nommée), l'ajout de flux liés ou séparés avec aperçu, un émetteur modifié (nom, ID, flux par
+// norme) ou retiré du plan, l'export CSV et les écarts vus sur les switchs.
+import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Ellipsis, Radio } from 'lucide-react';
-import { Dropdown, Empty, Field, Modal, confirmDialog, openContextMenu, t, tn, toast, type MenuItem } from '@strata/ui';
+import { Dropdown, Empty, Field, Modal, Segmented, confirmDialog, openContextMenu, t, tn, toast, type MenuItem } from '@strata/ui';
 import { api } from './api';
 import { DevicePick } from './DevicePick';
 import { friendly } from './errors';
+import { DEFAULT_PART, ESSENCES, NORMS, byFlow, essence, lineName, perEssence } from './plan';
 import { usePoll } from './poll';
-import type { Deviation, Emitter, Mcast, Me, Preview, Problem } from './types';
-import { BottomTabs, Dot, FAMILY, NetDot, PART_NAME, download } from './ui';
+import type { Deviation, Emitter, Mcast, Me, Preview, Problem, Row } from './types';
+import { BottomTabs, Dot, NetDot, PART_NAME, download } from './ui';
 
 type Tab = '' | '2' | '3' | '4' | 'x';
 
@@ -22,6 +24,13 @@ const ISSUE: Record<string, string> = {
 };
 
 const reservedText = (e: Emitter) => (e.reserved[1] > e.reserved[0] ? `${e.reserved[0]}–${e.reserved[1]}` : `${e.reserved[0]}`);
+
+/** Ses flux par norme : « 2 × 20 · 4 × 30 ». */
+function runsText(e: Emitter): string {
+  const c = new Map<number, number>();
+  for (const r of e.runs) c.set(r.part, (c.get(r.part) ?? 0) + r.count);
+  return [...c].sort((a, b) => a[0] - b[0]).map(([p, n]) => `${n} × ${p}`).join(' · ') || '—';
+}
 
 function problemText(p: Problem): string {
   if (p.kind === 'duplicate') return t('{addr} used twice ({a}, {b})', { addr: p.addr, a: p.a, b: p.b });
@@ -94,7 +103,7 @@ export function Multicast({ me }: { me: Me }) {
                 {x.name}
                 {x.gaps > 0 && <span className="nw-tag warn">{x.gaps}</span>}
               </b>
-              <span className="s">{x.runs.map((r) => `${r.count} × ${r.part}`).join(' · ') || '—'}</span>
+              <span className="s">{runsText(x)}</span>
             </div>
           ))}
         </div>
@@ -112,6 +121,14 @@ export function Multicast({ me }: { me: Me }) {
               onFlow={() => setFlow(true)}
               onMenu={(ev) => openContextMenu(ev, menu(e))}
               onCut={(part, from) => void run('/api/multicast/cut', { device: e.device, part, from })}
+              onName={async (n, name) => {
+                try {
+                  await api('PUT', `/api/multicast/emitters/${encodeURIComponent(e.device)}/names`, { n, name });
+                  refresh();
+                } catch (err) {
+                  toast(friendly(err), 'error');
+                }
+              }}
             />
           )}
         </div>
@@ -127,15 +144,12 @@ export function Multicast({ me }: { me: Me }) {
           { value: 'x', label: t('Gaps'), count: devs.length || undefined },
         ]}
       />
-      {flow && e && data && (
+      {flow && e && (
         <FlowDialog
           e={e}
-          emitters={emitters}
-          parts={data.parts}
           onClose={() => setFlow(false)}
-          onDone={(id) => {
+          onDone={() => {
             setFlow(false);
-            setSel(id);
             refresh();
           }}
         />
@@ -166,14 +180,134 @@ export function Multicast({ me }: { me: Me }) {
   );
 }
 
-function Plan({ e, data, tab, manage, onFlow, onMenu, onCut }: { e: Emitter; data: Mcast; tab: Tab; manage: boolean; onFlow: () => void; onMenu: (ev: MouseEvent) => void; onCut: (part: number, from: number) => void }) {
+/** L'en-tête d'un plan : Flux, Nom, puis un groupe par essence (A et B). */
+function PlanHead({ fams, counts }: { fams: number[]; counts?: Record<number, number> }) {
+  return (
+    <thead>
+      <tr>
+        <th rowSpan={2}>{t('Flow')}</th>
+        <th rowSpan={2}>{t('Name')}</th>
+        {fams.map((f) => (
+          <th key={f} colSpan={2} className="nw-ess">
+            {t(ESSENCES.find(([x]) => x === f)?.[1] ?? '')}
+            {counts && <small className="nw-mono">{counts[f] || ''}</small>}
+          </th>
+        ))}
+      </tr>
+      <tr>
+        {fams.map((f) => (
+          <Fragment key={f}>
+            <th className="nw-l">
+              <span className="nw-ab">
+                <NetDot net="a" />A
+              </span>
+            </th>
+            <th>
+              <span className="nw-ab">
+                <NetDot net="b" />B
+              </span>
+            </th>
+          </Fragment>
+        ))}
+      </tr>
+    </thead>
+  );
+}
+
+/** Les adresses A et B d'un flux ; une norme autre que celle par défaut en petit. */
+function Pair({ f, part, a, b, title, seen }: { f: number; part: number; a: string; b: string; title?: string; seen?: boolean }) {
+  return (
+    <>
+      <td className="nw-l nw-mono" title={title}>
+        {a}
+        {part !== DEFAULT_PART[f] && <small className="nw-pn">{part}</small>}
+      </td>
+      <td className="nw-mono" title={title}>
+        {b}
+        {seen && <Dot tone="ok" />}
+      </td>
+    </>
+  );
+}
+
+/** Le détail discret d'un flux : sa norme, son port, qui l'utilise, s'il est vu. */
+const rowTip = (r: Row) =>
+  [`2110-${r.part} · ${t(PART_NAME[r.part] ?? '')}`, `Port ${r.port}`, r.usedBy.length ? `${t('Used by')} : ${r.usedBy.join(', ')}` : '', r.seen ? t('Seen') : '']
+    .filter(Boolean)
+    .join('\n');
+
+/** Le nom d'une ligne, saisi en place : Entrée enregistre, Échap annule. */
+function NameInput({ value, placeholder, onDone }: { value: string; placeholder: string; onDone: (v: string | null) => void }) {
+  const [v, setV] = useState(value);
+  const done = useRef(false);
+  const end = (x: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(x);
+  };
+  return (
+    <input
+      className="nw-inl"
+      value={v}
+      placeholder={placeholder}
+      autoFocus
+      onFocus={(ev) => ev.currentTarget.select()}
+      onChange={(ev) => setV(ev.target.value)}
+      onClick={(ev) => ev.stopPropagation()}
+      onKeyDown={(ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          end(v.trim());
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          end(null);
+        }
+      }}
+      onBlur={() => end(v.trim())}
+    />
+  );
+}
+
+function Plan({
+  e,
+  data,
+  tab,
+  manage,
+  onFlow,
+  onMenu,
+  onCut,
+  onName,
+}: {
+  e: Emitter;
+  data: Mcast;
+  tab: Tab;
+  manage: boolean;
+  onFlow: () => void;
+  onMenu: (ev: MouseEvent) => void;
+  onCut: (part: number, from: number) => void;
+  onName: (n: number, name: string) => Promise<void>;
+}) {
   const all = data.rows[e.device] ?? [];
-  const rows = all.filter((r) => !tab || String(FAMILY[r.part]) === tab);
+  const counts = perEssence(all);
+  // Les essences montrées : celle de l'onglet, sinon celles qui ont des flux.
+  const has = ESSENCES.map(([f]) => f).filter((f) => counts[f]);
+  const fams = tab ? [Number(tab)] : has.length ? has : ESSENCES.map(([f]) => f);
+  const lines = byFlow(all, fams);
   const [more, setMore] = useState(false);
+  const [edit, setEdit] = useState<number | null>(null);
+  // Un nom enregistré, montré tout de suite (en attendant la prochaine lecture du plan).
+  const [pending, setPending] = useState<Record<number, string>>({});
   useEffect(() => setMore(false), [e.device, tab]);
-  const shown = more ? rows : rows.slice(0, 100);
+  useEffect(() => {
+    setEdit(null);
+    setPending({});
+  }, [e.device]);
+  useEffect(() => setPending({}), [data]);
+  const shown = more ? lines : lines.slice(0, 100);
   const problems = data.problems;
   const dup = problems.filter((p) => p.kind === 'duplicate').length;
+  const nameOf = (n: number) => pending[n] ?? e.names[n] ?? '';
   return (
     <>
       <div className="nw-swh nw-under">
@@ -212,58 +346,64 @@ function Plan({ e, data, tab, manage, onFlow, onMenu, onCut }: { e: Emitter; dat
         <span className="nw-muted">{`${t('{n} flows', { n: data.total })} · ${tn(data.emitters.length, '{n} emitter', '{n} emitters')}`}</span>
       </div>
       <div className="nw-card">
-        <table>
-          <thead>
-            <tr>
-              <th>{t('Standard')}</th>
-              <th>{t('Flow')}</th>
-              <th>
-                <span className="nw-ab">
-                  <NetDot net="a" />
-                  {t('Network A')}
-                </span>
-              </th>
-              <th>
-                <span className="nw-ab">
-                  <NetDot net="b" />
-                  {t('Network B')}
-                </span>
-              </th>
-              <th>Port</th>
-              <th>{t('Used by')}</th>
-              <th>{t('Seen')}</th>
-            </tr>
-          </thead>
+        <table className="nw-plan">
+          <PlanHead fams={fams} counts={counts} />
           <tbody>
-            {shown.map((r) => (
+            {shown.map((l) => (
               <tr
-                key={`${r.part}-${r.n}`}
+                key={l.n}
                 onContextMenu={
                   manage
                     ? (ev) =>
-                        openContextMenu(ev, [
-                          { label: t('Remove from flow {n}', { n: r.n }), danger: true, onClick: () => onCut(r.part, r.n) },
-                        ])
+                        openContextMenu(
+                          ev,
+                          fams
+                            .filter((f) => l.cells[f])
+                            .map((f) => ({
+                              label: `${t(ESSENCES.find(([x]) => x === f)?.[1] ?? '')} · ${t('Remove from flow {n}', { n: l.n })}`,
+                              danger: true,
+                              onClick: () => onCut(l.cells[f].part, l.n),
+                            })),
+                        )
                     : undefined
                 }
               >
-                <td>
-                  <span className="nw-tag">2110-{r.part}</span> <span className="nw-t2">{t(PART_NAME[r.part] ?? '')}</span>
+                <td className="nw-mono nw-t2">{l.n}</td>
+                <td className={`nw-fname ${manage ? 'edit' : ''}`} onClick={manage && edit !== l.n ? () => setEdit(l.n) : undefined}>
+                  {edit === l.n ? (
+                    <NameInput
+                      value={nameOf(l.n)}
+                      placeholder={`${t('Flow')} ${l.n}`}
+                      onDone={(v) => {
+                        setEdit(null);
+                        if (v === null || v === nameOf(l.n)) return;
+                        setPending({ ...pending, [l.n]: v });
+                        void onName(l.n, v);
+                      }}
+                    />
+                  ) : nameOf(l.n) ? (
+                    nameOf(l.n)
+                  ) : (
+                    <span className="nw-muted">—</span>
+                  )}
                 </td>
-                <td className="nw-mono">{r.n}</td>
-                <td className="nw-mono">{r.a}</td>
-                <td className="nw-mono">{r.b}</td>
-                <td className="nw-mono nw-t2">{r.port}</td>
-                <td className="nw-t2">{r.usedBy.join(', ')}</td>
-                <td>
-                  <Dot tone={r.seen ? 'ok' : undefined} />
-                </td>
+                {fams.map((f) => {
+                  const r = l.cells[f];
+                  return r ? (
+                    <Pair key={f} f={f} part={r.part} a={r.a} b={r.b} title={rowTip(r)} seen={r.seen} />
+                  ) : (
+                    <Fragment key={f}>
+                      <td className="nw-l" />
+                      <td />
+                    </Fragment>
+                  );
+                })}
               </tr>
             ))}
-            {rows.length > shown.length && (
+            {lines.length > shown.length && (
               <tr onClick={() => setMore(true)}>
-                <td colSpan={7} className="nw-muted">
-                  + {rows.length - shown.length}
+                <td colSpan={2 + fams.length * 2} className="nw-muted">
+                  + {lines.length - shown.length}
                 </td>
               </tr>
             )}
@@ -345,33 +485,54 @@ function Gaps({ devs, manage, onFix }: { devs: Deviation[]; manage: boolean; onF
   );
 }
 
-function FlowDialog({ e: first, emitters, parts, onClose, onDone }: { e: Emitter; emitters: Emitter[]; parts: number[]; onClose: () => void; onDone: (device: string) => void }) {
-  const [dev, setDev] = useState(first.device);
-  const e = emitters.find((x) => x.device === dev) ?? first;
-  const [part, setPart] = useState(String(parts[0] ?? 20));
-  const [count, setCount] = useState('2');
+/** Ajouter des flux à l'émetteur : liés (les essences choisies sous les mêmes numéros, à partir
+ * du premier libre pour toutes) ou séparés (une essence, à la suite de ses flux). */
+function FlowDialog({ e, onClose, onDone }: { e: Emitter; onClose: () => void; onDone: () => void }) {
+  const [mode, setMode] = useState<'link' | 'sep'>('link');
+  const [on, setOn] = useState<Record<number, boolean>>({ 2: true, 3: true, 4: true });
+  const [norm, setNorm] = useState<Record<number, string>>({ 2: '20', 3: '30', 4: '40' });
+  const [count, setCount] = useState('1');
+  const [name, setName] = useState('');
+  const fams = ESSENCES.map(([f]) => f).filter((f) => on[f]);
+  const parts = fams.map((f) => Number(norm[f]));
   const n = Math.max(1, Math.min(5000, Number(count) || 1));
-  const [p] = usePoll<Preview>(`/api/multicast/preview?device=${encodeURIComponent(e.device)}&part=${part}&count=${n}`, 60_000);
+  const [p] = usePoll<Preview>(parts.length ? `/api/multicast/preview?device=${encodeURIComponent(e.device)}&parts=${parts.join(',')}&count=${n}` : null, 60_000);
   const [busy, setBusy] = useState(false);
-  const blocked = !p || !!p.error || p.clash.length > 0;
+  const blocked = !p || !parts.length || !!p.error || p.clash.length > 0;
+  const pick = (f: number) => {
+    if (mode === 'sep') setOn({ 2: f === 2, 3: f === 3, 4: f === 4 });
+    else setOn({ ...on, [f]: !on[f] });
+  };
+  const switchMode = (m: 'link' | 'sep') => {
+    setMode(m);
+    if (m === 'link') setOn({ 2: true, 3: true, 4: true });
+    else {
+      const first = fams[0] ?? 3;
+      setOn({ 2: first === 2, 3: first === 3, 4: first === 4 });
+    }
+  };
   const add = async () => {
-    if (blocked) return;
+    if (blocked || busy) return;
     setBusy(true);
     try {
-      await api('POST', '/api/multicast/flows', { device: e.device, part: Number(part), count: n });
-      onDone(e.device);
+      await api('POST', '/api/multicast/flows', { device: e.device, parts, count: n, name });
+      onDone();
     } catch (err) {
       toast(friendly(err), 'error');
       setBusy(false);
     }
   };
-  let msg = null;
-  if (p?.error) msg = <><Dot tone="bad" />{t('ID {id} out of 1-254', { id: p.error.id })}</>;
-  else if (p && p.clash.length) msg = <><Dot tone="bad" />{t('ID {id} already taken', { id: p.clash.join(', ') })}</>;
-  else if (p && p.issues.length) msg = <><Dot tone="bad" />{p.issues.map((i) => t(ISSUE[i] ?? i)).join(' · ')}</>;
-  else if (p?.reserve) msg = <><Dot tone="warn" />{t('Reserves IDs {a}–{b}', { a: p.reserve[0], b: p.reserve[1] })}</>;
+  const msgs: [string, string][] = [];
+  if (p?.error) msgs.push(['bad', t('ID {id} out of 1-254', { id: p.error.id })]);
+  else if (p && p.clash.length) msgs.push(['bad', t('ID {id} already taken', { id: p.clash.join(', ') })]);
+  else if (p && p.issues.length) msgs.push(['bad', p.issues.map((i) => t(ISSUE[i] ?? i)).join(' · ')]);
+  if (p && !p.error && p.late && mode === 'link') msgs.push(['warn', t('Starts at flow {n}', { n: p.from })]);
+  if (p && !p.error && p.reserve) msgs.push(['warn', t('Reserves IDs {a}–{b}', { a: p.reserve[0], b: p.reserve[1] })]);
+  // L'aperçu, dans les essences demandées (une réponse d'avant peut en avoir d'autres).
+  const pfams = fams.filter((f) => p?.rows[0]?.cells.some((c) => essence(c.part) === f) ?? false);
   return (
     <Modal
+      wide
       title={
         <span className="nw-mh">
           <span>{e.name}</span>
@@ -382,6 +543,7 @@ function FlowDialog({ e: first, emitters, parts, onClose, onDone }: { e: Emitter
       onSubmit={() => void add()}
       footer={
         <>
+          <span className="nw-sp" />
           <button type="button" className="st-btn" onClick={onClose}>
             {t('Cancel')}
           </button>
@@ -391,58 +553,84 @@ function FlowDialog({ e: first, emitters, parts, onClose, onDone }: { e: Emitter
         </>
       }
     >
-      <Field label={t('Emitter')} group>
-        <DevicePick value={dev} items={emitters.map((x) => ({ ...x, id: x.device }))} onChange={setDev} />
-      </Field>
-      <div className="nw-row3">
-        <Field label={t('Standard')} group>
-          <Dropdown value={part} options={parts.map((x) => ({ value: String(x), label: `2110-${x} · ${t(PART_NAME[x] ?? '')}` }))} onChange={setPart} />
+      <div className="nw-row2">
+        <Field label={t('Flow')} group>
+          <Segmented
+            value={mode}
+            options={[
+              { value: 'link', label: t('Linked') },
+              { value: 'sep', label: t('Separate') },
+            ]}
+            onChange={switchMode}
+          />
         </Field>
         <Field label={t('Count')}>
           <input className="nw-mono" type="number" min={1} max={5000} value={count} onChange={(ev) => setCount(ev.target.value)} />
         </Field>
-        <Field label={t('From flow')}>
-          <input className="nw-mono" readOnly value={p?.from ?? ''} />
-        </Field>
       </div>
-      <div className="nw-prev">
-        <table>
-          <thead>
-            <tr>
-              <th>{t('Flow')}</th>
-              <th>
-                <span className="nw-ab">
-                  <NetDot net="a" />A
-                </span>
-              </th>
-              <th>
-                <span className="nw-ab">
-                  <NetDot net="b" />B
-                </span>
-              </th>
-              <th>Port</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(p?.rows ?? []).map((r) => (
-              <tr key={r.n}>
-                <td className="nw-mono">{r.n}</td>
-                <td className="nw-mono">{r.a}</td>
-                <td className="nw-mono">{r.b}</td>
-                <td className="nw-mono nw-t2">{r.port}</td>
-              </tr>
-            ))}
-            {p && p.count > p.rows.length && !p.error && (
-              <tr>
-                <td colSpan={4} className="nw-muted">
-                  + {p.count - p.rows.length}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+      <Field label={t('Name')}>
+        <input value={name} onChange={(ev) => setName(ev.target.value)} placeholder="—" autoFocus />
+      </Field>
+      <div className="nw-chips">
+        {ESSENCES.map(([f, label]) => (
+          <div key={f} className={`nw-chip ${on[f] ? '' : 'off'}`} onClick={() => pick(f)}>
+            <b>{t(label)}</b>
+            <span onClick={(ev) => ev.stopPropagation()}>
+              <Dropdown
+                value={norm[f]}
+                options={NORMS[f].map((x) => ({ value: String(x), label: `2110-${x} · ${t(PART_NAME[x] ?? '')}` }))}
+                onChange={(v) => {
+                  setNorm({ ...norm, [f]: v });
+                  if (!on[f]) pick(f);
+                }}
+              />
+            </span>
+          </div>
+        ))}
       </div>
-      {msg && <div className="nw-st nw-t2">{msg}</div>}
+      {pfams.length > 0 && p && (
+        <div className="nw-prev">
+          <table className="nw-plan">
+            <PlanHead fams={pfams} />
+            <tbody>
+              {p.rows.map((r, k) => (
+                <tr key={r.n}>
+                  <td className="nw-mono nw-t2">{r.n}</td>
+                  <td className="nw-t2">{lineName(name, p.count, k) || <span className="nw-muted">—</span>}</td>
+                  {pfams.map((f) => {
+                    const c = r.cells.find((x) => essence(x.part) === f);
+                    return c ? (
+                      <Pair key={f} f={f} part={c.part} a={c.a} b={c.b} />
+                    ) : (
+                      <Fragment key={f}>
+                        <td className="nw-l" />
+                        <td />
+                      </Fragment>
+                    );
+                  })}
+                </tr>
+              ))}
+              {p.count > p.rows.length && !p.error && (
+                <tr>
+                  <td colSpan={2 + pfams.length * 2} className="nw-muted">
+                    + {p.count - p.rows.length}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {msgs.length > 0 && (
+        <div className="nw-msgs">
+          {msgs.map(([tone, m]) => (
+            <span key={m} className="nw-st nw-t2">
+              <Dot tone={tone} />
+              {m}
+            </span>
+          ))}
+        </div>
+      )}
     </Modal>
   );
 }

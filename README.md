@@ -52,11 +52,20 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   une vue par plage (les liens qui portent une adresse de la plage) ou tout. Un switch peut porter
   le réseau multicast A ou B (placement, écarts multicast) ; le rouge et le bleu sont réservés au
   multicast 239.x.
-- **Multicast** : le plan ST 2110 par émetteur, ses contrôles, l'export CSV et les écarts (groupes
-  vus sur les switchs hors convention ou hors plan, avec l'adresse proposée). Seuls les équipements
-  marqués ST 2110 sont proposés. Un émetteur se modifie (nom, ID, nombre de flux par norme ; un ID
-  changé recalcule ses adresses, après confirmation) ou se retire du plan (ses ID sont libérés,
-  l'équipement reste). « Utilisé par » : les flux du Core (`/api/hardware/shared`).
+- **Multicast** : le plan ST 2110 par émetteur, une ligne par n° de flux F : Flux, Nom, puis
+  Vidéo, Audio, Données (leur nombre en tête), chacune en A et B ; une norme autre que celle par
+  défaut (22, 31, 41, 43) en petit après l'adresse A ; norme, port et « Utilisé par » (les flux du
+  Core, `/api/hardware/shared`) en infobulle, un point quand le flux est vu. Les onglets Vidéo /
+  Audio / Données ne gardent que leur essence. Une ligne se nomme en place (clic, Entrée ; Échap
+  annule ; vide : sans nom), un nom par (émetteur, F), repris dans l'export CSV. « + Flux » ajoute à
+  l'émetteur choisi : **liés** (les essences choisies sous les mêmes numéros, à partir du premier
+  libre pour toutes ; une essence en retard garde ses numéros d'avant vides, « Commence au flux
+  N ») ou **séparés** (une essence, à la suite de ses flux), un nombre, un nom (« Nom 1 »,
+  « Nom 2 »… pour plusieurs), une norme par essence, avec aperçu. Les contrôles, l'export CSV et
+  les écarts (groupes vus sur les switchs hors convention ou hors plan, avec l'adresse proposée)
+  tiennent compte des trous. Seuls les équipements marqués ST 2110 sont proposés. Un émetteur se
+  modifie (nom, ID, nombre de flux par norme ; un ID changé recalcule ses adresses, après
+  confirmation) ou se retire du plan (ses ID et ses noms sont libérés, l'équipement reste).
 
 ## Convention multicast
 
@@ -96,4 +105,4 @@ mêmes commandes NX-OS que de vrais switchs, avec des noms trouvés (LLDP, DNS, 
 des baux DHCP vus par le snooping. `STRATA_NETWORK_DEV=1` : un utilisateur de
 développement sans le Core. Interface : `cd web && npm run dev` (http://localhost:5173) ;
 `npm test` : le tri et l'ordre des colonnes (et des plages), la recherche d'un équipement, les IP
-libres.
+libres, le plan en lignes.

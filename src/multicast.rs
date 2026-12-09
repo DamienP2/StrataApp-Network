@@ -9,6 +9,9 @@
 //!
 //! Au-delà de 254 flux d'une essence, le 3e octet passe à ID + (n − 1) div 254 et le 4e à
 //! (n − 1) mod 254 + 1 : chaque ID ainsi pris est réservé à l'équipement.
+//!
+//! Les numéros d'une essence peuvent avoir des trous : des flux ajoutés « liés » prennent les
+//! mêmes numéros dans toutes leurs essences, une essence en retard saute les siens.
 use serde::Serialize;
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
@@ -193,20 +196,40 @@ pub fn check(a: Ipv4Addr, b: Option<Ipv4Addr>, port_no: u16, part: u8) -> Vec<Is
 }
 
 /// Une suite de flux d'une même partie ST 2110 chez un émetteur.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Run {
     pub part: u8,
     pub count: u32,
+    /// Les numéros laissés vides dans son essence juste avant elle (un trou).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gap: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl Run {
+    pub fn new(part: u8, count: u32) -> Run {
+        Run {
+            part,
+            count,
+            gap: 0,
+        }
+    }
 }
 
 /// Un émetteur du plan : un équipement, son ID, ses flux. Les flux sont numérotés par essence
 /// (vidéo, audio, données) : 64 flux 2110-30 puis 4 flux 2110-31 sont les flux audio 1 à 68.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Une ligne du plan est un numéro F (ses flux vidéo, audio et données) ; elle peut avoir un nom.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Emitter {
     pub key: String,
     pub name: String,
     pub id: u32,
     pub runs: Vec<Run>,
+    /// Le nom de chaque ligne (n° F) nommée.
+    pub names: BTreeMap<u32, String>,
 }
 
 /// Un flux du plan : sa partie, son n° dans son essence.
@@ -224,6 +247,7 @@ impl Emitter {
         for r in &self.runs {
             let Some(e) = family(r.part) else { continue };
             let k = next.entry(e).or_insert(0);
+            *k += r.gap;
             for _ in 0..r.count {
                 *k += 1;
                 v.push(Flow {
@@ -235,15 +259,14 @@ impl Emitter {
         v
     }
 
-    /// Le nombre de flux de chaque essence.
+    /// Le dernier n° de chaque essence (trous compris).
     pub fn per_family(&self) -> BTreeMap<u8, u32> {
-        let mut m = BTreeMap::new();
-        for r in &self.runs {
-            if let Some(e) = family(r.part) {
-                *m.entry(e).or_insert(0) += r.count;
-            }
-        }
-        m
+        last_per_family(&self.runs)
+    }
+
+    /// Le dernier n° d'une essence (0 : aucun flux).
+    pub fn last(&self, family_of: u8) -> u32 {
+        self.per_family().get(&family_of).copied().unwrap_or(0)
     }
 
     /// Les ID qu'il prend.
@@ -252,6 +275,18 @@ impl Emitter {
             self.id,
             self.per_family().values().copied().max().unwrap_or(0),
         )
+    }
+
+    /// Le premier n° de flux ajoutés à ces parties : le même pour toutes, après le dernier flux de
+    /// chacune (liés) ; une seule partie : à la suite de son essence.
+    pub fn first_free(&self, parts: &[u8]) -> u32 {
+        parts
+            .iter()
+            .filter_map(|p| family(*p))
+            .map(|e| self.last(e))
+            .max()
+            .unwrap_or(0)
+            + 1
     }
 
     /// Le nombre de flux.
@@ -265,14 +300,65 @@ impl Emitter {
     }
 }
 
+/// Le dernier n° de chaque essence (trous compris).
+pub fn last_per_family(runs: &[Run]) -> BTreeMap<u8, u32> {
+    let mut m = BTreeMap::new();
+    for r in runs {
+        if let Some(e) = family(r.part) {
+            *m.entry(e).or_insert(0) += r.gap + r.count;
+        }
+    }
+    m
+}
+
 /// Ajoute `count` flux d'une partie à des suites : la dernière suite de son essence grandit si
 /// elle est de la même partie, sinon une nouvelle suite.
 pub fn add(runs: &mut Vec<Run>, part: u8, count: u32) {
     let e = family(part);
     match runs.iter_mut().rev().find(|r| family(r.part) == e) {
         Some(r) if r.part == part => r.count += count,
-        _ => runs.push(Run { part, count }),
+        _ => runs.push(Run::new(part, count)),
     }
+}
+
+/// Ajoute `count` flux d'une partie à partir du n° `from` : les numéros d'avant encore libres
+/// dans son essence restent vides (un trou) ; `from` déjà pris : à la suite.
+pub fn add_at(runs: &mut Vec<Run>, part: u8, from: u32, count: u32) {
+    let Some(e) = family(part) else { return };
+    let last = last_per_family(runs).get(&e).copied().unwrap_or(0);
+    let gap = from.saturating_sub(last + 1);
+    if gap == 0 {
+        add(runs, part, count);
+    } else {
+        runs.push(Run { part, count, gap });
+    }
+}
+
+/// Des suites remises d'aplomb : une suite vide passe son trou à la suivante de son essence (les
+/// numéros des suivants ne bougent pas), puis disparaît.
+fn tidy(runs: &mut Vec<Run>) {
+    let mut carry: BTreeMap<u8, u32> = BTreeMap::new();
+    for r in runs.iter_mut() {
+        let Some(e) = family(r.part) else { continue };
+        let c = carry.remove(&e).unwrap_or(0);
+        if r.count == 0 {
+            carry.insert(e, c + r.gap);
+            r.gap = 0;
+        } else {
+            r.gap += c;
+        }
+    }
+    runs.retain(|r| r.count > 0);
+}
+
+/// Les lignes (n° F) nommées qui n'ont plus de flux perdent leur nom.
+pub fn prune_names(names: &mut BTreeMap<u32, String>, runs: &[Run]) {
+    let e = Emitter {
+        runs: runs.to_vec(),
+        ..Emitter::default()
+    };
+    let used: std::collections::BTreeSet<u32> = e.flows().iter().map(|f| f.n).collect();
+    names.retain(|n, _| used.contains(n));
 }
 
 /// Les suites avec ce nombre de flux pour chaque partie donnée (les autres ne changent pas) :
@@ -292,20 +378,20 @@ pub fn set_counts(runs: &[Run], counts: &BTreeMap<u8, u32>) -> Vec<Run> {
             }
         }
     }
-    out.retain(|r| r.count > 0);
+    tidy(&mut out);
     out
 }
 
 /// Retire les flux d'une essence à partir du n° `from` (compris).
 pub fn cut(runs: &mut Vec<Run>, family_of: u8, from: u32) {
-    let mut seen = 0;
+    let mut last = 0;
     for r in runs.iter_mut() {
         if family(r.part) != Some(family_of) {
             continue;
         }
-        let keep = from.saturating_sub(1).saturating_sub(seen).min(r.count);
-        seen += r.count;
-        r.count = keep;
+        let start = last + r.gap + 1;
+        last += r.gap + r.count;
+        r.count = from.saturating_sub(start).min(r.count);
     }
     runs.retain(|r| r.count > 0);
 }
@@ -526,8 +612,9 @@ mod tests {
             id,
             runs: runs
                 .iter()
-                .map(|&(part, count)| Run { part, count })
+                .map(|&(part, count)| Run::new(part, count))
                 .collect(),
+            ..Emitter::default()
         }
     }
 
@@ -593,29 +680,16 @@ mod tests {
         assert_eq!(
             r,
             vec![
-                Run {
-                    part: 30,
-                    count: 64
-                },
-                Run { part: 20, count: 2 },
-                Run { part: 31, count: 5 },
-                Run { part: 30, count: 2 }
+                Run::new(30, 64),
+                Run::new(20, 2),
+                Run::new(31, 5),
+                Run::new(30, 2)
             ]
         );
         cut(&mut r, 3, 66);
-        assert_eq!(
-            r,
-            vec![
-                Run {
-                    part: 30,
-                    count: 64
-                },
-                Run { part: 20, count: 2 },
-                Run { part: 31, count: 1 }
-            ]
-        );
+        assert_eq!(r, vec![Run::new(30, 64), Run::new(20, 2), Run::new(31, 1)]);
         cut(&mut r, 3, 1);
-        assert_eq!(r, vec![Run { part: 20, count: 2 }]);
+        assert_eq!(r, vec![Run::new(20, 2)]);
     }
 
     #[test]
@@ -638,37 +712,127 @@ mod tests {
 
     #[test]
     fn counts_per_part() {
-        let runs = vec![
-            Run {
-                part: 30,
-                count: 64,
-            },
-            Run { part: 31, count: 4 },
-            Run { part: 30, count: 2 },
-        ];
+        let runs = vec![Run::new(30, 64), Run::new(31, 4), Run::new(30, 2)];
         let c = |v: &[(u8, u32)]| v.iter().copied().collect::<BTreeMap<u8, u32>>();
         // En moins : les dernières suites d'abord ; en plus : au bout ; les autres parties restent.
         assert_eq!(
             set_counts(&runs, &c(&[(30, 60)])),
-            vec![
-                Run {
-                    part: 30,
-                    count: 60
-                },
-                Run { part: 31, count: 4 }
-            ]
+            vec![Run::new(30, 60), Run::new(31, 4)]
         );
         assert_eq!(
             set_counts(&runs, &c(&[(31, 0), (20, 2)])),
-            vec![
-                Run {
-                    part: 30,
-                    count: 64
-                },
-                Run { part: 30, count: 2 },
-                Run { part: 20, count: 2 }
-            ]
+            vec![Run::new(30, 64), Run::new(30, 2), Run::new(20, 2)]
         );
         assert_eq!(set_counts(&runs, &c(&[(30, 66), (31, 4)])), runs);
+    }
+
+    #[test]
+    fn holes() {
+        // Vidéo 1, audio 1 à 3 ; puis vidéo et audio liés à partir de 4 : la vidéo saute 2 et 3.
+        let mut r = vec![Run::new(20, 1), Run::new(30, 3)];
+        let mut e = em("cam", 23, &[]);
+        e.runs = r.clone();
+        assert_eq!(e.first_free(&[20, 30]), 4);
+        assert_eq!(e.first_free(&[20]), 2);
+        assert_eq!(e.first_free(&[40]), 1);
+        add_at(&mut r, 20, 4, 2);
+        add_at(&mut r, 30, 4, 2);
+        assert_eq!(
+            r,
+            vec![
+                Run::new(20, 1),
+                Run::new(30, 5),
+                Run {
+                    part: 20,
+                    count: 2,
+                    gap: 2
+                }
+            ]
+        );
+        e.runs = r.clone();
+        let v: Vec<u32> = e
+            .flows()
+            .iter()
+            .filter(|f| f.part == 20)
+            .map(|f| f.n)
+            .collect();
+        assert_eq!(v, [1, 4, 5]);
+        assert_eq!((e.count(), e.last(2), e.next(20), e.next(30)), (8, 5, 6, 6));
+        assert!(validate(std::slice::from_ref(&e)).is_empty());
+        assert_eq!(
+            find(&[e.clone()], ip("239.21.23.4")).unwrap().1,
+            Flow { part: 20, n: 4 }
+        );
+        assert!(find(&[e.clone()], ip("239.21.23.2")).is_none());
+        // Les trous comptent pour les ID réservés : 250 audio puis la vidéo liée au-delà.
+        let mut big = vec![Run::new(30, 250), Run::new(20, 1)];
+        add_at(&mut big, 20, 251, 10);
+        let b = Emitter {
+            id: 23,
+            runs: big.clone(),
+            ..Emitter::default()
+        };
+        assert_eq!(b.reserved(), 23..=24);
+        assert_eq!(address(23, 20, 260).unwrap().a, ip("239.21.24.6"));
+        // Moins de flux : les flux retirés libèrent leurs numéros (comme avant), les trous restent :
+        // une suite vide passe son trou à la suivante de son essence.
+        let mut r3 = vec![Run::new(20, 1)];
+        add_at(&mut r3, 20, 4, 1);
+        add(&mut r3, 22, 1);
+        assert_eq!(
+            r3,
+            vec![
+                Run::new(20, 1),
+                Run {
+                    part: 20,
+                    count: 1,
+                    gap: 2
+                },
+                Run::new(22, 1)
+            ]
+        );
+        let less = set_counts(&r3, &[(20, 0)].into_iter().collect());
+        assert_eq!(
+            less,
+            vec![Run {
+                part: 22,
+                count: 1,
+                gap: 2
+            }]
+        );
+        let x = Emitter {
+            runs: less,
+            ..Emitter::default()
+        };
+        assert_eq!(x.flows(), vec![Flow { part: 22, n: 3 }]);
+        // Retirer à partir d'un n° : les suites d'après (et leur trou) partent.
+        let mut c = r.clone();
+        cut(&mut c, 2, 5);
+        assert_eq!(
+            c,
+            vec![
+                Run::new(20, 1),
+                Run::new(30, 5),
+                Run {
+                    part: 20,
+                    count: 1,
+                    gap: 2
+                }
+            ]
+        );
+        cut(&mut c, 2, 2);
+        assert_eq!(c, vec![Run::new(20, 1), Run::new(30, 5)]);
+        // Les noms des lignes sans flux partent.
+        let mut names: BTreeMap<u32, String> =
+            [(1, "a".to_string()), (5, "b".into()), (9, "c".into())]
+                .into_iter()
+                .collect();
+        prune_names(&mut names, &c);
+        assert_eq!(names.keys().copied().collect::<Vec<_>>(), [1, 5]);
+        // Un trou s'écrit, une suite sans trou s'écrit comme avant.
+        assert_eq!(
+            serde_json::to_string(&r).unwrap(),
+            r#"[{"part":20,"count":1},{"part":30,"count":5},{"part":20,"count":2,"gap":2}]"#
+        );
     }
 }

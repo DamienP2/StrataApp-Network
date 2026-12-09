@@ -25,6 +25,7 @@ pub fn emitters(inv: &Inventory) -> Vec<Emitter> {
             name: d.title(),
             id: d.id2110,
             runs: d.flows.clone(),
+            names: d.flow_names.clone(),
         })
         .collect();
     v.sort_by_key(|e| e.id);
@@ -58,12 +59,15 @@ pub fn usage(flows: &[CoreFlow]) -> HashMap<Ipv4Addr, Vec<String>> {
     m
 }
 
+/// Les flux d'un émetteur par essence, dans l'ordre des numéros.
 pub fn rows(
     e: &Emitter,
     used: &HashMap<Ipv4Addr, Vec<String>>,
     seen: &BTreeSet<Ipv4Addr>,
 ) -> Vec<Row> {
-    e.flows()
+    let mut flows = e.flows();
+    flows.sort_by_key(|f| (multicast::family(f.part), f.n));
+    flows
         .into_iter()
         .filter_map(|f| {
             let x = multicast::address(e.id, f.part, f.n).ok()?;
@@ -302,15 +306,16 @@ pub fn csv(plan: &[Emitter], used: &HashMap<Ipv4Addr, Vec<String>>) -> String {
         }
     };
     let mut s =
-        String::from("\u{feff}Équipement;ID;Norme;Flux;Réseau A;Réseau B;Port;Utilisé par\n");
+        String::from("\u{feff}Équipement;ID;Norme;Flux;Nom;Réseau A;Réseau B;Port;Utilisé par\n");
     for e in plan {
         for r in rows(e, used, &BTreeSet::new()) {
             s.push_str(&format!(
-                "{};{};ST 2110-{};{};{};{};{};{}\n",
+                "{};{};ST 2110-{};{};{};{};{};{};{}\n",
                 q(&e.name),
                 e.id,
                 r.part,
                 r.n,
+                q(e.names.get(&r.n).map_or("", String::as_str)),
                 r.a,
                 r.b,
                 r.port,
@@ -343,7 +348,7 @@ mod tests {
             addrs: vec![addr("", a_ip, a_ip)],
             flows: runs
                 .iter()
-                .map(|&(part, count)| Run { part, count })
+                .map(|&(part, count)| Run::new(part, count))
                 .collect(),
             ..Device::default()
         };
@@ -394,7 +399,7 @@ mod tests {
         );
         assert_eq!((r[2].a, r[2].seen), (ip("239.31.23.2"), false));
         let c = csv(&plan, &used);
-        assert!(c.contains("CAM 1;23;ST 2110-20;1;239.21.23.1;239.22.23.1;20000;CAM 1\n"));
+        assert!(c.contains("CAM 1;23;ST 2110-20;1;;239.21.23.1;239.22.23.1;20000;CAM 1\n"));
     }
 
     #[test]

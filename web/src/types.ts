@@ -199,6 +199,8 @@ export interface TLink {
 export interface Run {
   part: number;
   count: number;
+  /** Les numéros laissés vides dans son essence juste avant elle. */
+  gap?: number;
 }
 
 /** Un équipement à choisir : de quoi le chercher. */
@@ -220,6 +222,8 @@ export interface Emitter extends Omit<PickItem, 'id'> {
   id: number;
   reserved: [number, number];
   runs: Run[];
+  /** Le nom de chaque ligne (n° de flux F) nommée. */
+  names: Record<string, string>;
   count: number;
   gaps: number;
 }
@@ -272,9 +276,12 @@ export interface Mcast {
 }
 
 export interface Preview {
+  /** Le premier n° de flux (le même pour toutes les essences). */
   from: number;
   count: number;
-  rows: { n: number; a: string; b: string; port: number }[];
+  /** Une essence en retard : ses numéros d'avant restent vides. */
+  late: boolean;
+  rows: { n: number; cells: { part: number; a: string; b: string; port: number }[] }[];
   error: { id: number } | null;
   clash: number[];
   issues: string[];

@@ -30,6 +30,16 @@ enum St {
     New,
 }
 
+/// Les lignes nommées du plan de démonstration.
+fn names_of(device: &str) -> BTreeMap<u32, String> {
+    let v: &[&str] = match device {
+        "Mélangeur" => &["PGM", "PVW", "Clean", "Aux 1", "Aux 2", "Multiviewer"],
+        "CAM 1 Plateau" => &["Plateau large"],
+        _ => &[],
+    };
+    (1..).zip(v.iter().map(|x| x.to_string())).collect()
+}
+
 struct D {
     name: &'static str,
     kind: &'static str,
@@ -501,8 +511,9 @@ impl D {
             runs: self
                 .runs
                 .iter()
-                .map(|&(part, count)| Run { part, count })
+                .map(|&(part, count)| Run::new(part, count))
                 .collect(),
+            ..Default::default()
         }
     }
 }
@@ -820,9 +831,10 @@ impl World {
                 flows: d
                     .runs
                     .iter()
-                    .map(|&(part, count)| Run { part, count })
+                    .map(|&(part, count)| Run::new(part, count))
                     .collect(),
                 first: now - 30 * 24 * 3600 * 1000,
+                flow_names: names_of(d.name),
                 ..Device::default()
             });
         }

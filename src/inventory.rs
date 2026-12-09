@@ -198,6 +198,9 @@ pub struct Device {
     pub ifs: BTreeMap<String, Addr>,
     /// Ses flux ST 2110 (des suites par partie : 20, 22, 30…) : le plan multicast.
     pub flows: Vec<crate::multicast::Run>,
+    /// Le nom de ses lignes du plan multicast, par n° de flux F.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub flow_names: BTreeMap<u32, String>,
     /// Vu pour la première fois (ms).
     pub first: u64,
     /// Les noms trouvés sur le réseau, par source (le nom saisi à la main passe avant).
@@ -1218,10 +1221,7 @@ pub mod tests {
             ],
         );
         cam.id2110 = 23;
-        cam.flows = vec![crate::multicast::Run {
-            part: 20,
-            count: 12,
-        }];
+        cam.flows = vec![crate::multicast::Run::new(20, 12)];
         inv.devices.push(cam);
         let mut other = dev("cam2", &[("", "", "10.0.0.31")]);
         other.id2110 = 0;
