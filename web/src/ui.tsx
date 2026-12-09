@@ -1,8 +1,8 @@
-// Les petites pièces communes : icônes des types, points de réseau, onglets du bas, chiffres.
+// Les petites pièces communes : icônes des types, points des réseaux multicast, onglets du bas,
+// chiffres.
 import type { ReactNode } from 'react';
 import { AudioLines, CircleHelp, Clock, Database, Laptop, MonitorPlay, Printer, Server, SlidersHorizontal, Video, Wifi, type LucideIcon } from 'lucide-react';
 import { locale, t } from '@strata/ui';
-import type { Net } from './types';
 
 /** Un switch : la façade et ses ports. */
 export function SwitchIcon({ size = 16 }: { size?: number }) {
@@ -53,15 +53,9 @@ export function kindName(kind: string): string {
   return t(KINDS.find(([k]) => k === kind)?.[1] ?? 'Unknown');
 }
 
-export const NETS: Net[] = ['g', 'a', 'b'];
-
-export function netName(n: Net): string {
-  return n === 'g' ? t('Management') : n === 'a' ? t('Media A') : t('Media B');
-}
-
-/** Le point d'un réseau : gris gestion, rouge A, bleu B. */
-export function NetDot({ net }: { net: Net | null | undefined }) {
-  return <span className={`nw-dot ${net === 'a' ? 'red' : net === 'b' ? 'blue' : ''}`} />;
+/** Le point d'un réseau multicast de la convention : rouge A, bleu B (seulement là). */
+export function NetDot({ net }: { net: 'a' | 'b' }) {
+  return <span className={`nw-dot ${net === 'a' ? 'red' : 'blue'}`} />;
 }
 
 export function Dot({ tone, hollow }: { tone?: string; hollow?: boolean }) {

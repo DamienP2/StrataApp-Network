@@ -16,8 +16,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{inventory::Net, scan::NetInfo};
-
 /// D'où vient un nom trouvé. L'ordre est la priorité (le nom saisi à la main passe avant tout).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -101,26 +99,27 @@ impl Cache {
     }
 }
 
-/// Cherche les noms des adresses vues (sur leur réseau), par les trois sources à la fois.
-pub fn discover(targets: &[(Net, Ipv4Addr)], nets: &[NetInfo], cache: &Cache, now: u64) -> Found {
+/// Cherche les noms des adresses vues, par les trois sources à la fois. `targets` : (l'adresse
+/// du serveur dans la plage, l'adresse vue).
+pub fn discover(targets: &[(Ipv4Addr, Ipv4Addr)], cache: &Cache, now: u64) -> Found {
     let mut out = Found::new();
-    let mut ask: BTreeMap<Src, Vec<(Net, Ipv4Addr)>> = BTreeMap::new();
-    for &(net, ip) in targets {
+    let mut ask: BTreeMap<Src, Vec<(Ipv4Addr, Ipv4Addr)>> = BTreeMap::new();
+    for &(local, ip) in targets {
         for src in Src::LOOKUPS {
             match cache.get(src, ip, now) {
                 Some(n) => out.push((ip, src, n)),
-                None => ask.entry(src).or_default().push((net, ip)),
+                None => ask.entry(src).or_default().push((local, ip)),
             }
         }
     }
-    let local = |n: Net| nets.iter().find(|x| x.net == n).and_then(|x| x.ip);
-    let per_net = |list: &[(Net, Ipv4Addr)], f: &Lookup| {
+    let per_net = |list: &[(Ipv4Addr, Ipv4Addr)], f: &Lookup| {
+        let mut by: BTreeMap<Ipv4Addr, Vec<Ipv4Addr>> = BTreeMap::new();
+        for &(l, ip) in list {
+            by.entry(l).or_default().push(ip);
+        }
         let mut all = HashMap::new();
-        for n in Net::ALL {
-            let ips: Vec<Ipv4Addr> = list.iter().filter(|x| x.0 == n).map(|x| x.1).collect();
-            if let (Some(l), false) = (local(n), ips.is_empty()) {
-                all.extend(f(l, &ips));
-            }
+        for (l, ips) in by {
+            all.extend(f(l, &ips));
         }
         all
     };

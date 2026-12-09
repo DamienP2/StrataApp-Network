@@ -1,15 +1,17 @@
 // La page Topologie : le schéma déduit des switchs (LLDP entre eux, tables MAC pour les équipements).
-// Réseau A à gauche (rouge), réseau B à droite (bleu), équipements au centre ; épaisseur = charge,
-// pointillés = hors ligne.
-import { useState } from 'react';
+// Une vue par plage (les liens où passent ses adresses) ; « Tout » : les réseaux multicast A et B
+// (A à gauche, B à droite). Équipements au centre ; épaisseur = charge, pointillés = hors ligne.
+import { useMemo, useState } from 'react';
 import { Network as NetIcon } from 'lucide-react';
 import { Empty, t, tc } from '@strata/ui';
 import type { Goto } from './App';
 import { usePoll } from './poll';
-import type { Net, TLink, TNode } from './types';
-import { BottomTabs, Dot, KindIcon, NETS, NetDot, kindName, netName } from './ui';
+import { ipNum } from './sort';
+import type { TLink, TNode } from './types';
+import { BottomTabs, Dot, KindIcon, kindName } from './ui';
 
-type View = 'all' | Net;
+/** `all`, ou une plage (CIDR). */
+type View = string;
 
 const W = 150;
 const H = 44;
@@ -23,12 +25,20 @@ interface Pos {
 }
 
 function layout(nodes: TNode[], links: TLink[], view: View) {
-  const inView = (l: TLink) => (view === 'all' ? l.net !== 'g' : l.net === view);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  // « Tout » : les switchs des réseaux multicast A et B et ce qui y est branché (sans eux : tout).
+  const fabric = nodes.some((n) => n.kind === 'sw' && (n.side === 'a' || n.side === 'b'));
+  const other = (id: string) => byId.get(id)?.kind === 'sw' && byId.get(id)?.side === 'g';
+  const inView = (l: TLink) => (view === 'all' ? !fabric || (!other(l.from) && !other(l.to)) : l.ranges.includes(view));
   const ls = links.filter(inView);
   const used = new Set(ls.flatMap((l) => [l.from, l.to]));
-  // Gestion : les switchs de gestion à gauche, tout le reste (switchs média compris) au centre.
-  const left = (n: TNode) => n.kind === 'sw' && (view !== 'g' || n.net === 'g');
-  const sws = nodes.filter((n) => left(n) && (used.has(n.id) || (view === 'all' ? n.net !== 'g' : n.net === view)));
+  // Un switch joint seulement par son port de gestion est un équipement de cette vue : au centre.
+  const reached = (n: TNode) => {
+    const mine = ls.filter((l) => l.from === n.id || l.to === n.id);
+    return mine.length > 0 && mine.every((l) => l.mgmt === n.id);
+  };
+  const left = (n: TNode) => n.kind === 'sw' && !reached(n);
+  const sws = nodes.filter((n) => left(n) && used.has(n.id));
   const devs = nodes.filter((n) => !left(n) && used.has(n.id)).sort((a, b) => Number(b.kind === 'sw') - Number(a.kind === 'sw'));
   const top = devs.filter((n) => n.kind === 'clk');
   const center = devs.filter((n) => n.kind !== 'clk');
@@ -36,8 +46,8 @@ function layout(nodes: TNode[], links: TLink[], view: View) {
   top.forEach((n, i) => (pos[n.id] = { x: MID + (i - (top.length - 1) / 2) * (W + 20), y: 40 }));
   center.forEach((n, i) => (pos[n.id] = { x: MID, y: 130 + i * 52 }));
   const bottom = Math.max(130 + center.length * 52, 420);
-  // Gestion : les switchs de gestion à gauche ; sinon A à gauche, B à droite.
-  const side = (n: TNode): 'l' | 'r' => (view === 'b' || (view === 'all' && n.net === 'b') ? 'r' : 'l');
+  // Les switchs du réseau B à droite, les autres à gauche.
+  const side = (n: TNode): 'l' | 'r' => (n.side === 'b' ? 'r' : 'l');
   for (const s of ['l', 'r'] as const) {
     const col = sws.filter((n) => side(n) === s);
     const spines = col.filter((n) => n.role === 'spine');
@@ -58,11 +68,16 @@ export function Topology({ onGo }: { onGo: (g: Goto) => void }) {
   const [sel, setSel] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const nodes = data?.nodes ?? [];
-  const { pos, links, shown, height } = layout(nodes, data?.links ?? [], view);
-  const color = (n: Net) => (n === 'a' ? 'var(--nw-red)' : n === 'b' ? 'var(--nw-blue)' : 'var(--nw-grey)');
+  // Les plages des liens, dans l'ordre des adresses.
+  const views = useMemo(() => {
+    const set = new Set((data?.links ?? []).flatMap((l) => l.ranges));
+    return [...set].sort((a, b) => (ipNum(a.split('/')[0]) ?? 0) - (ipNum(b.split('/')[0]) ?? 0));
+  }, [data]);
+  const current0 = view === 'all' || views.includes(view) ? view : 'all';
+  const { pos, links, shown, height } = layout(nodes, data?.links ?? [], current0);
   const current = nodes.find((n) => n.id === sel) ?? shown.find((n) => n.role === 'leaf') ?? shown.find((n) => n.kind === 'sw') ?? null;
   const byId = (id: string) => nodes.find((n) => n.id === id);
-  const ipOf = (n: TNode) => (n.kind === 'sw' ? n.ip : (view === 'all' ? n.ips.a || n.ips.b : n.ips[view]) || n.ip);
+  const ipOf = (n: TNode) => (n.kind === 'sw' || current0 === 'all' ? n.ip : (n.ips.find((x) => x.range === current0)?.ip ?? n.ip));
   return (
     <section className="nw-page two">
       <div className="nw-topo">
@@ -100,10 +115,9 @@ export function Topology({ onGo }: { onGo: (g: Goto) => void }) {
                   lx = (x1 + x2) / 2 + 10;
                   ly = (y1 + y2) / 2;
                 }
-                const conflict = (na.conflict || nb.conflict) && l.net !== 'g';
                 return (
                   <g key={k}>
-                    <path className="nw-lk" d={d} stroke={color(l.net)} strokeOpacity={l.offline ? 0.25 : 0.7} strokeWidth={1.5 + Math.min(100, l.load) / 18} strokeDasharray={l.offline || conflict ? '5 5' : undefined} />
+                    <path className="nw-lk" d={d} strokeOpacity={l.offline ? 0.25 : 0.7} strokeWidth={1.5 + Math.min(100, l.load) / 18} strokeDasharray={l.offline || l.conflict ? '5 5' : undefined} />
                     {na.kind === 'sw' && nb.kind === 'sw' && a.x === b.x && (
                       <text className="nw-lbl" x={lx} y={ly}>
                         {`${l.count > 1 ? `${l.count}×` : ''}${l.speed ? `${Math.round(l.speed / 1e9)}G` : ''} · ${Math.round(l.load)} %`}
@@ -145,14 +159,9 @@ export function Topology({ onGo }: { onGo: (g: Goto) => void }) {
         <aside className="nw-side">{current && <Side n={current} links={(data?.links ?? []).filter((l) => l.from === current.id || l.to === current.id)} byId={byId} onGo={onGo} />}</aside>
       </div>
       <BottomTabs<View>
-        value={view}
+        value={current0}
         onChange={setView}
-        tabs={[
-          { value: 'all', label: tc('view', 'All') },
-          { value: 'a', label: t('Media A') },
-          { value: 'b', label: t('Media B') },
-          { value: 'g', label: t('Management') },
-        ]}
+        tabs={[{ value: 'all', label: tc('view', 'All') }, ...views.map((r) => ({ value: r, label: <span className="nw-mono">{r}</span> }))]}
       />
     </section>
   );
@@ -184,17 +193,14 @@ function Side({ n, links, byId, onGo }: { n: TNode; links: TLink[]; byId: (id: s
             <dd className="nw-mono">{n.ip || '—'}</dd>
           </>
         ) : (
-          NETS.filter((k) => n.ips[k]).map((k) => (
-            <Pair key={k} label={netName(k)} value={n.ips[k]!} />
-          ))
+          n.ips.map((x, k) => <Pair key={k} label={x.range || t('Others')} value={x.ip} />)
         )}
         <dt>{t('Links')}</dt>
         <dd>
           {links.map((l, k) => {
             const o = byId(l.from === n.id ? l.to : l.from);
             return (
-              <div key={k} className="nw-st nw-linkrow" title={l.ports.join(' · ')}>
-                <NetDot net={l.net} />
+              <div key={k} className="nw-st nw-linkrow" title={[...l.ports, ...l.ranges].join(' · ')}>
                 {o?.name ?? '?'} <span className="nw-mono nw-muted">{Math.round(l.load)} %</span>
               </div>
             );
@@ -220,7 +226,7 @@ function Side({ n, links, byId, onGo }: { n: TNode; links: TLink[]; byId: (id: s
 function Pair({ label, value }: { label: string; value: string }) {
   return (
     <>
-      <dt>{label}</dt>
+      <dt className="nw-mono nw-dtl">{label}</dt>
       <dd className="nw-mono">{value}</dd>
     </>
   );

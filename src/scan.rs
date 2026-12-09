@@ -11,80 +11,98 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{core::Role, inventory::Net, inventory::Seen};
+use crate::inventory::{Range, Seen};
 
-/// Un réseau à scanner : sa carte, l'adresse du serveur, son préfixe.
+/// Une plage à scanner : sa carte, l'adresse du serveur, son préfixe, la MAC de la carte.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct NetInfo {
-    pub net: Net,
     pub iface: String,
-    pub ip: Option<Ipv4Addr>,
+    pub ip: Ipv4Addr,
     pub prefix: u8,
     pub mac: String,
 }
 
 impl NetInfo {
-    /// `192.168.10.0/24`.
-    pub fn cidr(&self) -> String {
-        match self.ip {
-            Some(ip) => {
-                let mask = if self.prefix == 0 {
-                    0
-                } else {
-                    u32::MAX << (32 - self.prefix as u32)
-                };
-                format!("{}/{}", Ipv4Addr::from(u32::from(ip) & mask), self.prefix)
-            }
-            None => String::new(),
-        }
+    pub fn range(&self) -> Range {
+        Range::of(self.ip, self.prefix, &self.iface)
     }
 }
 
-/// `ip -j -4 addr show dev <carte>` : (adresse, préfixe, MAC).
-pub fn parse_ip_addr(v: &Value) -> Option<(Ipv4Addr, u8, String)> {
-    let dev = v.as_array()?.first()?;
-    let mac = dev["address"].as_str().unwrap_or_default().to_string();
-    let a = dev["addr_info"]
-        .as_array()?
-        .iter()
-        .find(|a| a["family"] == "inet")?;
-    Some((
-        a["local"].as_str()?.parse().ok()?,
-        a["prefixlen"].as_u64()? as u8,
-        mac,
-    ))
+/// Les cartes qui ne sont pas des réseaux de la régie : boucle, conteneurs, tunnels, VPN.
+fn virtual_iface(name: &str) -> bool {
+    const PREFIX: [&str; 13] = [
+        "docker",
+        "br-",
+        "veth",
+        "virbr",
+        "cni",
+        "flannel",
+        "podman",
+        "lxcbr",
+        "lxdbr",
+        "tailscale",
+        "kube",
+        "cali",
+        "vxlan",
+    ];
+    // wg0, tun0, tap0, zt… : un préfixe court suivi d'un numéro ou d'un identifiant.
+    let short = ["wg", "tun", "tap", "zt"].iter().any(|p| {
+        name.strip_prefix(p).is_some_and(|r| {
+            r.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit() || *p == "zt")
+        })
+    });
+    name == "lo" || short || PREFIX.iter().any(|p| name.starts_with(p))
 }
 
-/// Les réseaux du serveur d'après les rôles du Core ; le préfixe est lu sur la carte (le Core ne
-/// le donne pas), /24 par défaut.
-pub fn describe(roles: &[Role]) -> Vec<NetInfo> {
-    roles
-        .iter()
-        .map(|r| {
-            let local = std::process::Command::new("ip")
-                .args(["-j", "-4", "addr", "show", "dev", &r.iface])
-                .output()
-                .ok()
-                .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-                .and_then(|v| parse_ip_addr(&v));
-            let mac = local
-                .as_ref()
-                .map(|l| l.2.clone())
-                .filter(|m| !m.is_empty())
-                .or_else(|| {
-                    std::fs::read_to_string(format!("/sys/class/net/{}/address", r.iface))
-                        .ok()
-                        .map(|s| s.trim().to_string())
-                });
-            NetInfo {
-                net: r.net,
-                iface: r.iface.clone(),
-                ip: r.ip.or(local.as_ref().map(|l| l.0)),
-                prefix: r.prefix.or(local.as_ref().map(|l| l.1)).unwrap_or(24),
-                mac: mac.unwrap_or_default(),
+/// `ip -j -4 addr show` : chaque adresse IPv4 de chaque carte (sauf la boucle et les cartes
+/// virtuelles), avec son préfixe et la MAC de la carte.
+pub fn parse_ip_addr(v: &Value) -> Vec<NetInfo> {
+    let mut out = Vec::new();
+    for dev in v.as_array().into_iter().flatten() {
+        let iface = dev["ifname"].as_str().unwrap_or_default();
+        if iface.is_empty() || dev["link_type"] == "loopback" || virtual_iface(iface) {
+            continue;
+        }
+        let mac = dev["address"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        for a in dev["addr_info"].as_array().into_iter().flatten() {
+            if a["family"] != "inet" || a["scope"] == "host" {
+                continue;
             }
-        })
-        .collect()
+            let (Some(ip), Some(prefix)) = (
+                a["local"].as_str().and_then(|s| s.parse::<Ipv4Addr>().ok()),
+                a["prefixlen"].as_u64(),
+            ) else {
+                continue;
+            };
+            // Une adresse seule (/31, /32) : rien à scanner.
+            if !(8..=30).contains(&prefix) || ip.is_loopback() || ip.is_link_local() {
+                continue;
+            }
+            out.push(NetInfo {
+                iface: iface.to_string(),
+                ip,
+                prefix: prefix as u8,
+                mac: mac.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// Les plages des cartes réseau du serveur, lues sur la machine (`ip -j -4 addr show`).
+pub fn describe() -> Vec<NetInfo> {
+    std::process::Command::new("ip")
+        .args(["-j", "-4", "addr", "show"])
+        .output()
+        .ok()
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+        .map(|v| parse_ip_addr(&v))
+        .unwrap_or_default()
 }
 
 /// Les adresses à essayer : le réseau sans son adresse ni sa diffusion, au plus un /22 autour de
@@ -194,11 +212,11 @@ fn knock(targets: &[Ipv4Addr]) {
     }
 }
 
-/// Scanne les réseaux (bloquant, quelques secondes) : ce qui répond, avec sa MAC.
+/// Scanne les plages (bloquant, quelques secondes) : ce qui répond, avec sa MAC.
 pub fn sweep(nets: &[NetInfo]) -> Vec<Seen> {
     let mut out = Vec::new();
     for n in nets {
-        let Some(ip) = n.ip else { continue };
+        let ip = n.ip;
         let targets = hosts(ip, n.prefix);
         if let Err(e) = ping(&targets) {
             tracing::info!("ICMP not allowed on {} ({e}): TCP instead", n.iface);
@@ -208,16 +226,11 @@ pub fn sweep(nets: &[NetInfo]) -> Vec<Seen> {
         let set: HashSet<Ipv4Addr> = targets.iter().copied().collect();
         for (a, mac, dev) in parse_arp(&arp) {
             if dev == n.iface && set.contains(&a) {
-                out.push(Seen {
-                    net: n.net,
-                    ip: a,
-                    mac,
-                });
+                out.push(Seen { ip: a, mac });
             }
         }
         if !n.mac.is_empty() {
             out.push(Seen {
-                net: n.net,
                 ip,
                 mac: n.mac.to_ascii_lowercase(),
             });
@@ -246,13 +259,12 @@ mod tests {
         assert_eq!(h.len(), 1021);
         assert_eq!(h[0], "10.1.4.1".parse::<Ipv4Addr>().unwrap());
         let n = NetInfo {
-            net: Net::A,
             iface: "ens1f0".into(),
-            ip: Some("192.168.10.10".parse().unwrap()),
+            ip: "192.168.10.10".parse().unwrap(),
             prefix: 24,
             mac: String::new(),
         };
-        assert_eq!(n.cidr(), "192.168.10.0/24");
+        assert_eq!(n.range().cidr(), "192.168.10.0/24");
     }
 
     #[test]
@@ -275,12 +287,36 @@ mod tests {
 
     #[test]
     fn ip_command() {
-        let v = json!([{"ifindex": 2, "ifname": "eno1", "address": "3c:ec:ef:10:22:01",
-            "addr_info": [{"family": "inet", "local": "10.0.0.10", "prefixlen": 23, "scope": "global"}]}]);
+        let v = json!([
+            {"ifindex": 1, "ifname": "lo", "link_type": "loopback", "address": "00:00:00:00:00:00",
+             "addr_info": [{"family": "inet", "local": "127.0.0.1", "prefixlen": 8, "scope": "host"}]},
+            {"ifindex": 2, "ifname": "eno1", "address": "3C:EC:EF:10:22:01",
+             "addr_info": [{"family": "inet", "local": "10.0.0.10", "prefixlen": 23, "scope": "global"},
+                           {"family": "inet", "local": "10.0.5.10", "prefixlen": 24, "scope": "global"}]},
+            {"ifindex": 3, "ifname": "ens1f0", "address": "b8:ce:f6:00:00:01",
+             "addr_info": [{"family": "inet", "local": "192.168.10.10", "prefixlen": 24, "scope": "global"}]},
+            {"ifindex": 4, "ifname": "docker0", "address": "02:42:ac:11:00:01",
+             "addr_info": [{"family": "inet", "local": "172.17.0.1", "prefixlen": 16, "scope": "global"}]},
+            {"ifindex": 5, "ifname": "wg0", "addr_info": [{"family": "inet", "local": "10.9.0.1", "prefixlen": 24, "scope": "global"}]},
+            {"ifindex": 6, "ifname": "eno2", "address": "3c:ec:ef:10:22:02",
+             "addr_info": [{"family": "inet", "local": "10.0.1.10", "prefixlen": 32, "scope": "global"}]}
+        ]);
+        let n = parse_ip_addr(&v);
+        let got: Vec<(String, String)> = n
+            .iter()
+            .map(|x| (x.iface.clone(), x.range().cidr()))
+            .collect();
         assert_eq!(
-            parse_ip_addr(&v),
-            Some(("10.0.0.10".parse().unwrap(), 23, "3c:ec:ef:10:22:01".into()))
+            got,
+            [
+                ("eno1".to_string(), "10.0.0.0/23".to_string()),
+                ("eno1".to_string(), "10.0.5.0/24".to_string()),
+                ("ens1f0".to_string(), "192.168.10.0/24".to_string())
+            ]
         );
+        assert_eq!(n[0].mac, "3c:ec:ef:10:22:01");
+        assert!(virtual_iface("br-3f2a") && virtual_iface("veth12") && !virtual_iface("br0"));
+        assert!(!virtual_iface("lom1") && !virtual_iface("wlan0") && virtual_iface("wg1"));
     }
 
     #[test]

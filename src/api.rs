@@ -18,10 +18,10 @@ use std::{
 
 use crate::{
     blocking, core,
-    inventory::{self, Assign, Device, Flags, Inventory, Mode, Net},
+    inventory::{self, Addr, Assign, Device, Flags, Inventory, Mode},
     multicast, names,
     plan::{self, SeenGroup},
-    switches::{now_ms, Role, Secret, SwState, SwitchDef},
+    switches::{now_ms, Role, Secret, Side, SwState, SwitchDef},
     topology,
     user::User,
     ApiResult, App, ONLINE,
@@ -48,6 +48,10 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/multicast", get(mcast))
         .route("/api/multicast/preview", get(preview))
         .route("/api/multicast/emitters", post(add_emitter))
+        .route(
+            "/api/multicast/emitters/{device}",
+            put(edit_emitter).delete(drop_emitter),
+        )
         .route("/api/multicast/flows", post(add_flows))
         .route("/api/multicast/cut", post(cut_flows))
         .route("/api/multicast/fix", post(fix))
@@ -108,11 +112,18 @@ fn switch_names(s: &App) -> HashMap<String, String> {
         .collect()
 }
 
-fn device_view(d: &Device, f: &Flags, names: &HashMap<String, String>) -> Value {
-    let ifs: BTreeMap<Net, Value> = d
-        .ifs
-        .iter()
-        .map(|(n, i)| (*n, json!({ "mac": i.mac, "ip": i.ip, "want": i.want, "seen": i.seen, "at": at_name(&i.at, names), "mode": i.mode })))
+/// Un équipement pour l'interface : ses adresses dans l'ordre des IP, chacune avec sa plage, son
+/// état et le switch du bail DHCP vu.
+fn device_view(inv: &Inventory, d: &Device, f: &Flags, names: &HashMap<String, String>) -> Value {
+    let mut order: Vec<usize> = (0..d.addrs.len()).collect();
+    order.sort_by_key(|&k| inventory::ip_num(d.addrs[k].shown()).unwrap_or(u32::MAX));
+    let addrs: Vec<Value> = order
+        .into_iter()
+        .map(|k| {
+            let i = &d.addrs[k];
+            json!({ "range": inv.key(i), "mac": i.mac, "ip": i.ip, "want": i.want, "seen": i.seen, "at": at_name(&i.at, names), "mode": i.mode,
+                    "cell": f.cells.get(k).copied().unwrap_or(inventory::Cell::None), "by": f.by.get(k).cloned().unwrap_or_default() })
+        })
         .collect();
     let auto = match names::pick("", &d.found) {
         (n, Some(src)) => json!({ "name": n, "src": src }),
@@ -137,11 +148,24 @@ fn device_view(d: &Device, f: &Flags, names: &HashMap<String, String>) -> Value 
         "dhcp": f.dhcp,
         "conflict": f.conflict,
         "with": f.with,
-        "cells": f.cells,
-        "dhcpBy": f.by,
-        "ifs": ifs,
+        "absent": f.absent,
+        "addrs": addrs,
         "flows": d.flows.iter().map(|r| r.count).sum::<u32>(),
     })
+}
+
+/// Un équipement à choisir (Multicast) : de quoi le chercher.
+fn pick_view(d: &Device) -> Value {
+    let mut ips: Vec<&str> = d
+        .addrs
+        .iter()
+        .map(|a| a.shown())
+        .filter(|s| !s.is_empty())
+        .collect();
+    ips.sort_by_key(|s| inventory::ip_num(s));
+    ips.dedup();
+    json!({ "id": d.id, "name": d.title(), "mac": d.mac(), "ip": d.first_ip(), "ips": ips, "vendor": Inventory::vendor(d),
+            "kind": if d.kind.is_empty() { "q" } else { d.kind.as_str() }, "id2110": if d.st2110 { d.id2110 } else { 0 } })
 }
 
 async fn devices(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
@@ -157,17 +181,28 @@ async fn devices(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> 
     let list: Vec<Value> = inv
         .devices
         .iter()
-        .map(|d| device_view(d, &flags[&d.id], &names))
+        .map(|d| device_view(&inv, d, &flags[&d.id], &names))
         .collect();
-    let nets: Vec<Value> = s
-        .nets
-        .read()
-        .unwrap()
+    // Les plages : celles des cartes du serveur, et les autres connues qui ont des adresses.
+    let here = s.nets.read().unwrap().clone();
+    let used: BTreeSet<String> = inv
+        .devices
         .iter()
-        .map(|n| json!({ "net": n.net, "iface": n.iface, "ip": n.ip, "cidr": n.cidr(), "prefix": n.prefix }))
+        .flat_map(|d| d.addrs.iter().map(|a| inv.key(a)))
+        .collect();
+    let ranges: Vec<Value> = inv
+        .ranges
+        .iter()
+        .filter_map(|r| {
+            let cidr = r.cidr();
+            let me = here.iter().find(|n| n.range().cidr() == cidr);
+            (me.is_some() || used.contains(&cidr)).then(|| {
+                json!({ "cidr": cidr, "iface": r.iface, "ip": me.map(|n| n.ip.to_string()), "here": me.is_some() })
+            })
+        })
         .collect();
     Ok(Json(json!({
-        "nets": nets,
+        "ranges": ranges,
         "devices": list,
         "scanning": s.scanning.load(std::sync::atomic::Ordering::SeqCst),
         "scanned": inv.scanned,
@@ -196,9 +231,23 @@ struct DeviceIn {
     st2110: bool,
     id2110: u32,
     assign: Assign,
-    want: BTreeMap<Net, String>,
-    /// Le badge de chaque adresse : auto, fixed, dhcp.
-    modes: BTreeMap<Net, Mode>,
+    /// Ses lignes d'IP : celles qu'il avait (reconnues par leur MAC, IP vue et IP voulue d'avant)
+    /// et les nouvelles.
+    addrs: Vec<AddrIn>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase", default)]
+struct AddrIn {
+    /// La MAC et l'IP vue de la ligne (telles que reçues ; "" : nouvelle ligne).
+    mac: String,
+    ip: String,
+    /// L'IP voulue telle que reçue.
+    was: String,
+    /// L'IP fixe voulue ("" : aucune).
+    want: String,
+    /// Le badge : auto, fixed, dhcp.
+    mode: Mode,
 }
 
 /// L'ID d'un autre émetteur que ces ID recouvrent.
@@ -211,9 +260,10 @@ fn id_taken(inv: &Inventory, me: &str, ids: std::ops::RangeInclusive<u32>) -> Op
 }
 
 fn apply(d: &mut Device, b: DeviceIn, inv: &Inventory) -> Result<(), String> {
-    for ip in b.want.values() {
-        if !ip.trim().is_empty() && ip.trim().parse::<Ipv4Addr>().is_err() {
-            return Err(format!("bad address {}", ip.trim()));
+    for a in &b.addrs {
+        let ip = a.want.trim();
+        if !ip.is_empty() && ip.parse::<Ipv4Addr>().is_err() {
+            return Err(format!("bad address {ip}"));
         }
     }
     if b.st2110 && b.id2110 > 254 {
@@ -230,6 +280,12 @@ fn apply(d: &mut Device, b: DeviceIn, inv: &Inventory) -> Result<(), String> {
             return Err(format!("ID {id} already taken"));
         }
     }
+    let mac = b.mac.trim();
+    let mac = if mac.is_empty() {
+        None
+    } else {
+        Some(crate::nxos::mac(mac).ok_or_else(|| format!("bad MAC {mac}"))?)
+    };
     d.name = b.name.trim().to_string();
     d.kind = if KINDS.contains(&b.kind.as_str()) {
         b.kind
@@ -240,34 +296,44 @@ fn apply(d: &mut Device, b: DeviceIn, inv: &Inventory) -> Result<(), String> {
     d.id2110 = if b.st2110 { b.id2110 } else { 0 };
     d.assign = b.assign;
     d.known = true;
-    for n in Net::ALL {
-        let want = b
-            .want
-            .get(&n)
-            .map(|x| x.trim().to_string())
-            .unwrap_or_default();
-        // Pas ST 2110 : seulement la gestion.
-        let want = if n != Net::G && !b.st2110 {
-            String::new()
-        } else {
-            want
-        };
-        if want.is_empty() && !d.ifs.contains_key(&n) {
-            continue;
+    // Chaque ligne reçue : l'adresse qu'elle était, sinon une nouvelle. Les adresses absentes
+    // de la liste restent telles quelles (le scan a pu en ajouter entre-temps).
+    let mut used = vec![false; d.addrs.len()];
+    for a in b.addrs {
+        let want = a.want.trim().to_string();
+        let k = (0..d.addrs.len()).find(|&k| {
+            let x = &d.addrs[k];
+            !used[k] && x.mac == a.mac && x.ip == a.ip && x.want == a.was
+        });
+        match k {
+            Some(k) => {
+                used[k] = true;
+                d.addrs[k].want = want;
+                d.addrs[k].mode = a.mode;
+            }
+            None if !want.is_empty() => {
+                d.addrs.push(Addr {
+                    want,
+                    mode: a.mode,
+                    ..Addr::default()
+                });
+                used.push(true);
+            }
+            None => {}
         }
-        let i = d.ifs.entry(n).or_default();
-        i.want = want;
-        i.mode = b.modes.get(&n).copied().unwrap_or_default();
     }
-    let mac = b.mac.trim();
-    if !mac.is_empty() {
-        let m = crate::nxos::mac(mac).ok_or_else(|| format!("bad MAC {mac}"))?;
-        let g = d.ifs.entry(Net::G).or_default();
-        if g.seen == 0 {
-            g.mac = m;
+    // La MAC d'un équipement jamais vu : celle de ses adresses.
+    if let Some(m) = mac {
+        if d.seen() == 0 {
+            if d.addrs.is_empty() {
+                d.addrs.push(Addr::default());
+            }
+            for a in d.addrs.iter_mut() {
+                a.mac = m.clone();
+            }
         }
     }
-    d.ifs.retain(|_, i| !i.is_empty());
+    d.addrs.retain(|a| !a.is_empty());
     Ok(())
 }
 
@@ -287,16 +353,11 @@ async fn create_device(
             ..Device::default()
         };
         apply(&mut d, b, &inv).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-        if let Some(m) = d
-            .ifs
-            .get(&Net::G)
-            .map(|i| i.mac.clone())
-            .filter(|m| !m.is_empty())
-        {
+        if let Some(m) = Some(d.mac().to_string()).filter(|m| !m.is_empty()) {
             if inv
                 .devices
                 .iter()
-                .any(|x| x.ifs.values().any(|i| i.mac == m))
+                .any(|x| x.addrs.iter().any(|i| i.mac == m))
             {
                 return Err(err(StatusCode::CONFLICT, "this MAC is already known"));
             }
@@ -485,7 +546,7 @@ async fn switch(
         let mut ips: HashMap<String, String> = HashMap::new();
         for d in &inv.devices {
             let name = d.title();
-            for i in d.ifs.values() {
+            for i in &d.addrs {
                 if !i.mac.is_empty() {
                     m.insert(i.mac.clone(), name.clone());
                 }
@@ -564,7 +625,7 @@ struct SwitchIn {
     host: String,
     port: u16,
     user: String,
-    net: Option<Net>,
+    net: Option<Side>,
     role: Role,
     /// Un mot de passe ou une clé privée ; vide : garder ceux d'avant.
     secret: String,
@@ -588,7 +649,7 @@ impl SwitchIn {
             host: host.into(),
             port: if self.port == 0 { 22 } else { self.port },
             user: self.user.trim().into(),
-            net: self.net.unwrap_or(Net::A),
+            net: self.net.unwrap_or_default(),
             role: self.role,
         })
     }
@@ -788,10 +849,19 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
         .iter()
         .map(|e| {
             let r = e.reserved();
-            let d = inv.get(&e.key);
-            json!({ "device": e.key, "name": e.name, "id": e.id, "reserved": [r.start(), r.end()], "runs": e.runs, "count": e.count(),
-                    "mac": d.map(|d| d.mac()).unwrap_or(""), "ip": d.map(|d| d.mgmt_ip()).unwrap_or(""),
-                    "gaps": gaps.iter().filter(|g| g.device.as_deref() == Some(e.key.as_str())).count() })
+            let mut v = inv.get(&e.key).map(pick_view).unwrap_or_else(|| json!({}));
+            v["device"] = json!(e.key);
+            v["name"] = json!(e.name);
+            v["label"] = json!(inv.get(&e.key).map(|d| d.name.as_str()).unwrap_or(""));
+            v["id"] = json!(e.id);
+            v["reserved"] = json!([r.start(), r.end()]);
+            v["runs"] = json!(e.runs);
+            v["count"] = json!(e.count());
+            v["gaps"] = json!(gaps
+                .iter()
+                .filter(|g| g.device.as_deref() == Some(e.key.as_str()))
+                .count());
+            v
         })
         .collect();
     let rows: BTreeMap<&str, Vec<plan::Row>> = em
@@ -800,12 +870,7 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
         .collect();
     let taken: BTreeSet<u32> = em.iter().flat_map(|e| e.reserved()).collect();
     let free = (1..=254).find(|i| !taken.contains(i)).unwrap_or(0);
-    let candidates: Vec<Value> = inv
-        .devices
-        .iter()
-        .filter(|d| !(d.st2110 && d.id2110 > 0) && d.kind != "sw")
-        .map(|d| json!({ "id": d.id, "name": d.title(), "mac": d.mac(), "ip": d.mgmt_ip() }))
-        .collect();
+    let candidates: Vec<Value> = candidates(&inv).into_iter().map(pick_view).collect();
     Ok(Json(json!({
         "emitters": emitters,
         "rows": rows,
@@ -933,6 +998,153 @@ async fn add_emitter(
     }
     s.save_inv();
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Les équipements qu'on peut faire émetteurs : marqués ST 2110, sans ID encore.
+fn candidates(inv: &Inventory) -> Vec<&Device> {
+    inv.devices
+        .iter()
+        .filter(|d| d.st2110 && d.id2110 == 0)
+        .collect()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct EmitterEdit {
+    /// Le nom saisi ("" : celui trouvé sur le réseau) ; absent : inchangé.
+    name: Option<String>,
+    id: u32,
+    /// Le nombre de flux de chaque partie ST 2110 ; une partie absente ne change pas.
+    counts: BTreeMap<u8, u32>,
+    /// Seulement dire ce qui changerait.
+    dry: bool,
+}
+
+/// Un émetteur changé (ID, flux par partie) : ses nouvelles suites, et combien de flux changent
+/// d'adresse, partent ou arrivent. Refusé si un ID qu'il prendrait est à un autre ou hors 1-254.
+fn emitter_edit(
+    inv: &Inventory,
+    device: &str,
+    id: u32,
+    counts: &BTreeMap<u8, u32>,
+) -> Result<(Vec<multicast::Run>, Value), (StatusCode, String)> {
+    let bad = |m: String| err(StatusCode::BAD_REQUEST, m);
+    let d = inv
+        .get(device)
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such device"))?;
+    if !(1..=254).contains(&id) {
+        return Err(bad("the ID goes from 1 to 254".into()));
+    }
+    if let Some(p) = counts.keys().find(|p| multicast::family(**p).is_none()) {
+        return Err(bad(format!("unknown ST 2110 part {p}")));
+    }
+    let runs = multicast::set_counts(&d.flows, counts);
+    let new = multicast::Emitter {
+        key: d.id.clone(),
+        name: String::new(),
+        id,
+        runs: runs.clone(),
+    };
+    for f in new.flows() {
+        if let Err(multicast::ConvError::Id(x)) = multicast::address(id, f.part, f.n) {
+            return Err(bad(format!("ID {x} out of 1-254")));
+        }
+    }
+    if let Some(x) = id_taken(inv, &d.id, new.reserved()) {
+        return Err(err(StatusCode::CONFLICT, format!("ID {x} already taken")));
+    }
+    // Chaque flux : sa partie et son rang dans sa partie → son adresse A.
+    let addrs = |e: &multicast::Emitter| -> BTreeMap<(u8, u32), Option<Ipv4Addr>> {
+        let mut rank: BTreeMap<u8, u32> = BTreeMap::new();
+        e.flows()
+            .into_iter()
+            .map(|f| {
+                let k = rank.entry(f.part).or_insert(0);
+                *k += 1;
+                (
+                    (f.part, *k),
+                    multicast::address(e.id, f.part, f.n).ok().map(|x| x.a),
+                )
+            })
+            .collect()
+    };
+    let old = multicast::Emitter {
+        key: d.id.clone(),
+        name: String::new(),
+        id: d.id2110,
+        runs: d.flows.clone(),
+    };
+    let (before, after) = (addrs(&old), addrs(&new));
+    let moved = after
+        .iter()
+        .filter(|(k, a)| before.get(*k).is_some_and(|b| b != *a))
+        .count();
+    let removed = before.keys().filter(|k| !after.contains_key(*k)).count();
+    let added = after.keys().filter(|k| !before.contains_key(*k)).count();
+    let r = new.reserved();
+    Ok((
+        runs,
+        json!({ "moved": moved, "removed": removed, "added": added, "reserved": [r.start(), r.end()] }),
+    ))
+}
+
+/// Change un émetteur : son nom, son ID (ses adresses suivent), ses flux par partie.
+async fn edit_emitter(
+    State(s): State<Arc<App>>,
+    me: User,
+    Path(device): Path<String>,
+    Json(b): Json<EmitterEdit>,
+) -> ApiResult<Json<Value>> {
+    manage(&s, &me)?;
+    let summary = {
+        let _w = s.write.lock().unwrap();
+        let mut inv = s.inv.write().unwrap();
+        let (runs, summary) = emitter_edit(&inv, &device, b.id, &b.counts)?;
+        if b.dry {
+            return Ok(Json(summary));
+        }
+        let d = inv.devices.iter_mut().find(|x| x.id == device).unwrap();
+        if let Some(n) = &b.name {
+            d.name = n.trim().to_string();
+        }
+        d.st2110 = true;
+        d.id2110 = b.id;
+        d.flows = runs;
+        d.known = true;
+        summary
+    };
+    s.save_inv();
+    tracing::info!("emitter {device} changed by {}: {summary}", me.name);
+    Ok(Json(summary))
+}
+
+/// Retire un émetteur du plan : ses flux et son ID (les ID réservés sont libres). L'équipement
+/// reste, toujours marqué ST 2110.
+async fn drop_emitter(
+    State(s): State<Arc<App>>,
+    me: User,
+    Path(device): Path<String>,
+) -> ApiResult<Json<Value>> {
+    manage(&s, &me)?;
+    let n = {
+        let _w = s.write.lock().unwrap();
+        let mut inv = s.inv.write().unwrap();
+        let d = inv
+            .devices
+            .iter_mut()
+            .find(|x| x.id == device)
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such device"))?;
+        let n: u32 = d.flows.iter().map(|r| r.count).sum();
+        d.flows.clear();
+        d.id2110 = 0;
+        n
+    };
+    s.save_inv();
+    tracing::info!(
+        "emitter {device} removed from the plan by {} ({n} flows)",
+        me.name
+    );
+    Ok(Json(json!({ "flows": n })))
 }
 
 #[derive(Deserialize)]
@@ -1080,10 +1292,13 @@ async fn csv(State(s): State<Arc<App>>, me: User) -> ApiResult<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{inventory::Iface, multicast::Run};
+    use crate::{inventory::tests::addr, multicast::Run};
 
     fn inv() -> Inventory {
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            ranges: crate::inventory::tests::ranges(),
+            ..Inventory::default()
+        };
         inv.devices.push(Device {
             id: "mix".into(),
             name: "Mélangeur".into(),
@@ -1104,17 +1319,7 @@ mod tests {
         });
         inv.devices.push(Device {
             id: "x".into(),
-            ifs: [(
-                Net::G,
-                Iface {
-                    mac: "08:00:46:a1:01:19".into(),
-                    ip: "10.0.0.118".into(),
-                    seen: 5,
-                    ..Iface::default()
-                },
-            )]
-            .into_iter()
-            .collect(),
+            addrs: vec![addr("08:00:46:a1:01:19", "10.0.0.118", "")],
             ..Device::default()
         });
         inv
@@ -1137,6 +1342,16 @@ mod tests {
         assert_eq!(p["error"], json!({ "id": 255 }));
     }
 
+    fn line(mac: &str, ip: &str, was: &str, want: &str, mode: Mode) -> AddrIn {
+        AddrIn {
+            mac: mac.into(),
+            ip: ip.into(),
+            was: was.into(),
+            want: want.into(),
+            mode,
+        }
+    }
+
     #[test]
     fn editing_a_device() {
         let inv = inv();
@@ -1146,32 +1361,137 @@ mod tests {
             kind: "cam".into(),
             st2110: true,
             id2110: 31,
-            want: [
-                (Net::G, "10.0.0.35".into()),
-                (Net::A, "192.168.10.35".into()),
-            ]
-            .into_iter()
-            .collect(),
             ..DeviceIn::default()
         };
         // L'ID 31 est réservé au mélangeur.
         assert_eq!(apply(&mut d, b, &inv), Err("ID 31 already taken".into()));
+        // La ligne vue reçoit son IP fixe ; deux IP de plus, dont une dans la même plage.
         let b = DeviceIn {
             name: "CAM 5".into(),
             kind: "cam".into(),
             st2110: false,
             id2110: 33,
-            want: [(Net::A, "192.168.10.35".into())].into_iter().collect(),
+            addrs: vec![
+                line(
+                    "08:00:46:a1:01:19",
+                    "10.0.0.118",
+                    "",
+                    "10.0.0.35",
+                    Mode::Auto,
+                ),
+                line("", "", "", "10.0.0.36", Mode::Fixed),
+                line("", "", "", "192.168.10.35", Mode::Auto),
+                line("", "", "", "", Mode::Dhcp),
+            ],
             ..DeviceIn::default()
         };
         apply(&mut d, b, &inv).unwrap();
         assert_eq!((d.name.as_str(), d.id2110, d.known), ("CAM 5", 0, true));
-        // Pas ST 2110 : pas d'IP voulue sur les réseaux média.
-        assert!(!d.ifs.contains_key(&Net::A));
+        let wants: Vec<&str> = d.addrs.iter().map(|a| a.want.as_str()).collect();
+        assert_eq!(wants, ["10.0.0.35", "10.0.0.36", "192.168.10.35"]);
+        assert_eq!(d.addrs[0].mac, "08:00:46:a1:01:19");
+        assert_eq!(d.addrs[1].mode, Mode::Fixed);
+        // Une ligne vidée : la déclarée part ; la vue reste, sans IP fixe. Les lignes non
+        // envoyées ne changent pas.
         let b = DeviceIn {
-            want: [(Net::G, "10.0.0".into())].into_iter().collect(),
+            name: "CAM 5".into(),
+            addrs: vec![
+                line(
+                    "08:00:46:a1:01:19",
+                    "10.0.0.118",
+                    "10.0.0.35",
+                    "",
+                    Mode::Dhcp,
+                ),
+                line("", "", "10.0.0.36", "", Mode::Auto),
+            ],
+            ..DeviceIn::default()
+        };
+        apply(&mut d, b, &inv).unwrap();
+        let wants: Vec<(&str, &str, Mode)> = d
+            .addrs
+            .iter()
+            .map(|a| (a.ip.as_str(), a.want.as_str(), a.mode))
+            .collect();
+        assert_eq!(
+            wants,
+            [
+                ("10.0.0.118", "", Mode::Dhcp),
+                ("", "192.168.10.35", Mode::Auto)
+            ]
+        );
+        let b = DeviceIn {
+            addrs: vec![line("", "", "", "10.0.0", Mode::Auto)],
             ..DeviceIn::default()
         };
         assert!(apply(&mut d, b, &inv).is_err());
+        // Un équipement jamais vu : sa MAC va à ses adresses.
+        let mut n = Device::default();
+        let b = DeviceIn {
+            mac: "08-00-46-A1-01-55".into(),
+            addrs: vec![
+                line("", "", "", "10.0.0.55", Mode::Auto),
+                line("", "", "", "192.168.10.55", Mode::Auto),
+            ],
+            ..DeviceIn::default()
+        };
+        apply(&mut n, b, &inv).unwrap();
+        assert!(n.addrs.iter().all(|a| a.mac == "08:00:46:a1:01:55"));
+    }
+
+    #[test]
+    fn emitters_to_pick_edit_and_drop() {
+        let mut inv = inv();
+        // Seuls les équipements marqués ST 2110, sans ID, sont proposés.
+        assert!(candidates(&inv).is_empty());
+        inv.devices[2].st2110 = true;
+        inv.devices.push(Device {
+            id: "sw".into(),
+            kind: "sw".into(),
+            ..Device::default()
+        });
+        let c: Vec<&str> = candidates(&inv).iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(c, ["x"]);
+        let v = pick_view(inv.get("x").unwrap());
+        assert_eq!(
+            (v["ip"].as_str(), v["vendor"].as_str()),
+            (Some("10.0.0.118"), Some("Sony"))
+        );
+        // Changer l'ID du mélangeur : ses 300 flux changent d'adresse ; 31 et 32 (CAM) pris.
+        let counts = BTreeMap::new();
+        let (_, sum) = emitter_edit(&inv, "mix", 40, &counts).unwrap();
+        assert_eq!(sum["moved"], 300);
+        assert_eq!(sum["reserved"], json!([40, 41]));
+        assert_eq!(
+            emitter_edit(&inv, "mix", 31, &counts).unwrap_err().1,
+            "ID 32 already taken"
+        );
+        assert_eq!(
+            emitter_edit(&inv, "mix", 254, &counts).unwrap_err().1,
+            "ID 255 out of 1-254"
+        );
+        assert!(emitter_edit(&inv, "mix", 0, &counts).is_err());
+        // Ses flux par partie : 30 → 10, 31 → 4 ; rien ne change d'adresse, 290 partent, 4 arrivent.
+        let counts: BTreeMap<u8, u32> = [(30, 10), (31, 4)].into_iter().collect();
+        let (runs, sum) = emitter_edit(&inv, "mix", 30, &counts).unwrap();
+        assert_eq!(
+            runs,
+            vec![
+                Run {
+                    part: 30,
+                    count: 10
+                },
+                Run { part: 31, count: 4 }
+            ]
+        );
+        assert_eq!(
+            (
+                sum["moved"].as_u64(),
+                sum["removed"].as_u64(),
+                sum["added"].as_u64()
+            ),
+            (Some(0), Some(290), Some(4))
+        );
+        assert!(emitter_edit(&inv, "mix", 30, &[(25, 1)].into_iter().collect()).is_err());
     }
 }

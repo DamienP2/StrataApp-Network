@@ -1,7 +1,7 @@
 // npm test : le tri des colonnes de la page Équipements.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compare, fixOrder, ipNum, move, sortBy } from '../src/sort.ts';
+import { colOrder, compare, fixOrder, ipNum, move, sortBy } from '../src/sort.ts';
 
 test('les IP se trient comme des nombres', () => {
   const ips = ['10.0.0.10', '', '10.0.0.9', '192.168.10.2', '10.0.1.1', '10.0.0.100'];
@@ -27,4 +27,14 @@ test("l'ordre des colonnes", () => {
   assert.deepEqual(fixOrder('nope', all), ['g', 'a', 'b', 'name']);
   assert.deepEqual(move(['g', 'a', 'b', 'name'], 'name', 'g', false), ['name', 'g', 'a', 'b']);
   assert.deepEqual(move(['g', 'a', 'b', 'name'], 'g', 'b', true), ['a', 'b', 'g', 'name']);
+});
+
+test('les sous-colonnes IP restent un bloc, quel que soit le nombre de plages', () => {
+  const all = ['ip', 'name', 'type', 'mac'] as const;
+  // L'ordre enregistré par 0.2.0 (g, a, b séparés) : un seul bloc, à la place du premier.
+  assert.deepEqual(colOrder(['name', 'g', 'type', 'a', 'b', 'mac'], all), ['name', 'ip', 'type', 'mac']);
+  assert.deepEqual(colOrder(['name', 'type', 'mac', 'g'], all), ['name', 'type', 'mac', 'ip']);
+  // L'ordre de 0.3.0 ne dépend pas des plages : il reste tel quel.
+  assert.deepEqual(colOrder(['mac', 'ip', 'name', 'type'], all), ['mac', 'ip', 'name', 'type']);
+  assert.deepEqual(colOrder(null, all), ['ip', 'name', 'type', 'mac']);
 });

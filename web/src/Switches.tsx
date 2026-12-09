@@ -5,8 +5,8 @@ import { Empty, Field, Modal, Segmented, confirmDialog, t, toast } from '@strata
 import { api } from './api';
 import { friendly } from './errors';
 import { usePoll } from './poll';
-import type { Me, Net, Port, Role, SwEvent, SwitchFull, SwitchSum } from './types';
-import { BottomTabs, Dot, Kpi, NetDot, SwitchIcon, clock, gbps, speedText, uptime } from './ui';
+import type { Me, Port, Role, Side, SwEvent, SwitchFull, SwitchSum } from './types';
+import { BottomTabs, Dot, Kpi, SwitchIcon, clock, gbps, speedText, uptime } from './ui';
 
 type Tab = 'ports' | 'mc' | 'ptp' | 'log';
 
@@ -80,10 +80,7 @@ export function Switches({ me, focus }: { me: Me; focus?: string }) {
             <div key={s.id} className={`nw-swi ${current?.id === s.id ? 'on' : ''}`} onClick={() => setSel(s.id)}>
               <Dot tone={s.tone === 'off' ? undefined : s.tone} />
               <b>{s.name}</b>
-              <span className="nw-ab">
-                <NetDot net={s.net} />
-                <i>{s.net.toUpperCase()}</i>
-              </span>
+              <span className="nw-ab">{s.net !== 'g' && <i>{s.net.toUpperCase()}</i>}</span>
               <span className="s nw-mono">{[s.model, s.host].filter(Boolean).join(' · ')}</span>
             </div>
           ))}
@@ -406,7 +403,7 @@ function PortDialog({ sw, name, me, onClose, onChanged }: { sw: SwitchFull; name
 
 function SwitchDialog({ s, onClose, onDone }: { s: SwitchSum | null; onClose: () => void; onDone: (id?: string) => void }) {
   const [name, setName] = useState(s?.name ?? '');
-  const [net, setNet] = useState<Net>(s?.net ?? 'a');
+  const [net, setNet] = useState<Side>(s?.net ?? 'a');
   const [host, setHost] = useState(s ? (s.port && s.port !== 22 ? `${s.host}:${s.port}` : s.host) : '');
   const [role, setRole] = useState<Role>(s?.role ?? 'leaf');
   const [user, setUser] = useState(s?.user ?? '');
@@ -478,14 +475,14 @@ function SwitchDialog({ s, onClose, onDone }: { s: SwitchSum | null; onClose: ()
         <Field label={t('Name')}>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Leaf A2" />
         </Field>
-        <Field label={t('Network')} group>
-          <Segmented<Net>
+        <Field label="Multicast" group>
+          <Segmented<Side>
             value={net}
             onChange={setNet}
             options={[
-              { value: 'a', label: <span className="nw-st"><NetDot net="a" />{t('Media A')}</span> },
-              { value: 'b', label: <span className="nw-st"><NetDot net="b" />{t('Media B')}</span> },
-              { value: 'g', label: t('Management') },
+              { value: 'a', label: 'A' },
+              { value: 'b', label: 'B' },
+              { value: 'g', label: t('None') },
             ]}
           />
         </Field>

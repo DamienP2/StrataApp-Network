@@ -275,6 +275,27 @@ pub fn add(runs: &mut Vec<Run>, part: u8, count: u32) {
     }
 }
 
+/// Les suites avec ce nombre de flux pour chaque partie donnée (les autres ne changent pas) :
+/// en plus, ajoutés au bout ; en moins, retirés des dernières suites de la partie.
+pub fn set_counts(runs: &[Run], counts: &BTreeMap<u8, u32>) -> Vec<Run> {
+    let mut out = runs.to_vec();
+    for (&part, &want) in counts {
+        let have: u32 = out.iter().filter(|r| r.part == part).map(|r| r.count).sum();
+        if want > have {
+            add(&mut out, part, want - have);
+        } else {
+            let mut cut = have - want;
+            for r in out.iter_mut().rev().filter(|r| r.part == part) {
+                let k = cut.min(r.count);
+                r.count -= k;
+                cut -= k;
+            }
+        }
+    }
+    out.retain(|r| r.count > 0);
+    out
+}
+
 /// Retire les flux d'une essence à partir du n° `from` (compris).
 pub fn cut(runs: &mut Vec<Run>, family_of: u8, from: u32) {
     let mut seen = 0;
@@ -613,5 +634,41 @@ mod tests {
         assert!(find(&plan, ip("239.31.23.3")).is_none());
         assert!(find(&plan, ip("239.41.23.1")).is_none());
         assert!(find(&plan, ip("239.10.2.1")).is_none());
+    }
+
+    #[test]
+    fn counts_per_part() {
+        let runs = vec![
+            Run {
+                part: 30,
+                count: 64,
+            },
+            Run { part: 31, count: 4 },
+            Run { part: 30, count: 2 },
+        ];
+        let c = |v: &[(u8, u32)]| v.iter().copied().collect::<BTreeMap<u8, u32>>();
+        // En moins : les dernières suites d'abord ; en plus : au bout ; les autres parties restent.
+        assert_eq!(
+            set_counts(&runs, &c(&[(30, 60)])),
+            vec![
+                Run {
+                    part: 30,
+                    count: 60
+                },
+                Run { part: 31, count: 4 }
+            ]
+        );
+        assert_eq!(
+            set_counts(&runs, &c(&[(31, 0), (20, 2)])),
+            vec![
+                Run {
+                    part: 30,
+                    count: 64
+                },
+                Run { part: 30, count: 2 },
+                Run { part: 20, count: 2 }
+            ]
+        );
+        assert_eq!(set_counts(&runs, &c(&[(30, 66), (31, 4)])), runs);
     }
 }

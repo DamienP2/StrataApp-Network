@@ -9,8 +9,9 @@ use std::{
 
 use crate::{
     core::CoreFlow,
-    inventory::{Inventory, Net},
+    inventory::Inventory,
     multicast::{self, Emitter},
+    switches::Side,
 };
 
 /// Les émetteurs de l'inventaire.
@@ -90,8 +91,8 @@ pub fn rows(
 pub struct SeenGroup {
     pub group: Ipv4Addr,
     pub source: Option<Ipv4Addr>,
-    /// Le réseau du switch qui le voit.
-    pub net: Net,
+    /// Le réseau multicast du switch qui le voit.
+    pub net: Side,
     pub switch: String,
 }
 
@@ -132,7 +133,7 @@ pub fn deviations(
 ) -> Vec<Deviation> {
     let all: BTreeSet<Ipv4Addr> = seen.iter().map(|g| g.group).collect();
     // Les groupes hors plan, réunis par adresse.
-    let mut off: BTreeMap<Ipv4Addr, (Option<Ipv4Addr>, Net, Vec<String>)> = BTreeMap::new();
+    let mut off: BTreeMap<Ipv4Addr, (Option<Ipv4Addr>, Side, Vec<String>)> = BTreeMap::new();
     for g in seen {
         if multicast::find(plan, g.group).is_some() {
             continue;
@@ -163,16 +164,16 @@ pub fn deviations(
         // Deux équipements vus à la même adresse : l'intrus (celui dont ce n'est pas l'IP voulue).
         let by_source = source.and_then(|s| {
             let s = s.to_string();
-            let seen = |d: &&crate::inventory::Device| d.ifs.values().any(|i| i.ip == s);
+            let seen = |d: &&crate::inventory::Device| d.addrs.iter().any(|i| i.ip == s);
             inv.devices
                 .iter()
                 .filter(seen)
-                .find(|d| d.ifs.values().any(|i| i.ip == s && i.want != s))
+                .find(|d| d.addrs.iter().any(|i| i.ip == s && i.want != s))
                 .or_else(|| inv.devices.iter().find(seen))
                 .or_else(|| {
                     inv.devices
                         .iter()
-                        .find(|d| d.ifs.values().any(|i| i.want == s))
+                        .find(|d| d.addrs.iter().any(|i| i.want == s))
                 })
         });
         let dev = by_source.or_else(|| {
@@ -186,8 +187,8 @@ pub fn deviations(
         });
         // Le réseau : R dans la convention, sinon celui du switch qui le voit.
         let net = match conv {
-            Some(c) if c.net == 2 => Net::B,
-            Some(_) => Net::A,
+            Some(c) if c.net == 2 => Side::B,
+            Some(_) => Side::A,
             None => net,
         };
         let cf = core_of(ip);
@@ -212,7 +213,7 @@ pub fn deviations(
         let e =
             by.entry(key)
                 .or_insert((Vec::new(), Vec::new(), Vec::new(), None, reason.to_string()));
-        if net == Net::B {
+        if net == Side::B {
             e.1.push(ip);
         } else {
             e.0.push(ip);
@@ -324,7 +325,7 @@ pub fn csv(plan: &[Emitter], used: &HashMap<Ipv4Addr, Vec<String>>) -> String {
 mod tests {
     use super::*;
     use crate::{
-        inventory::{Device, Iface},
+        inventory::{tests::addr, Device},
         multicast::Run,
     };
 
@@ -339,16 +340,7 @@ mod tests {
             st2110: true,
             id2110,
             known: true,
-            ifs: [(
-                Net::A,
-                Iface {
-                    ip: a_ip.into(),
-                    want: a_ip.into(),
-                    ..Iface::default()
-                },
-            )]
-            .into_iter()
-            .collect(),
+            addrs: vec![addr("", a_ip, a_ip)],
             flows: runs
                 .iter()
                 .map(|&(part, count)| Run { part, count })
@@ -361,16 +353,16 @@ mod tests {
                 dev("enc", "Encodeur", 70, "192.168.10.80", &[(22, 1), (30, 1)]),
                 dev("gfx", "Graphics", 2, "192.168.10.11", &[(20, 2)]),
             ],
-            scanned: 0,
+            ..Inventory::default()
         }
     }
 
-    fn g(group: &str, source: Option<&str>, net: Net) -> SeenGroup {
+    fn g(group: &str, source: Option<&str>, net: Side) -> SeenGroup {
         SeenGroup {
             group: ip(group),
             source: source.map(ip),
             net,
-            switch: if net == Net::A {
+            switch: if net == Side::A {
                 "Leaf A1".into()
             } else {
                 "Leaf B1".into()
@@ -411,14 +403,14 @@ mod tests {
         let plan = emitters(&inv);
         let seen = vec![
             // Dans le plan : rien.
-            g("239.21.23.1", None, Net::A),
+            g("239.21.23.1", None, Side::A),
             // Hors convention, source connue : l'encodeur ; A et B réunis.
-            g("239.10.2.1", Some("192.168.10.80"), Net::A),
-            g("239.11.2.1", Some("192.168.10.80"), Net::B),
+            g("239.10.2.1", Some("192.168.10.80"), Side::A),
+            g("239.11.2.1", Some("192.168.10.80"), Side::B),
             // Dans la convention, hors plan : un 3e flux vidéo de Graphics.
-            g("239.21.2.3", None, Net::A),
+            g("239.21.2.3", None, Side::A),
             // Un émetteur inconnu.
-            g("239.255.0.1", None, Net::A),
+            g("239.255.0.1", None, Side::A),
         ];
         let core = vec![CoreFlow {
             id: "l".into(),
@@ -477,8 +469,8 @@ mod tests {
         let plan = emitters(&inv);
         // CAM 1 : son flux vidéo est vu ; un 2e flux vidéo vu hors plan → le flux 2, à ajouter.
         let seen = vec![
-            g("239.21.23.1", None, Net::A),
-            g("239.21.23.2", Some("192.168.10.31"), Net::A),
+            g("239.21.23.1", None, Side::A),
+            g("239.21.23.2", Some("192.168.10.31"), Side::A),
         ];
         let d = deviations(&inv, &plan, &seen, &[]);
         assert_eq!(d.len(), 1);

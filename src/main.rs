@@ -1,4 +1,4 @@
-//! Strata Network : les équipements des réseaux du serveur (Gestion, Média A, Média B), les
+//! Strata Network : les équipements des plages du serveur (les réseaux de ses cartes), les
 //! switchs Cisco Nexus (SSH), la topologie et le plan multicast ST 2110. Un plugin derrière le
 //! Core (docs/APPLIS.md du Core) : il écoute sur `STRATA_APP_BIND`, le Core le relaie et dit qui
 //! est connecté.
@@ -32,7 +32,7 @@ use std::{
     time::Duration,
 };
 
-use inventory::{Inventory, Lease, Leases, Net};
+use inventory::{Inventory, Lease, Leases, Range};
 use scan::NetInfo;
 use switches::{now_ms, Switches};
 use user::User;
@@ -98,19 +98,26 @@ impl App {
         out
     }
 
-    /// Relit les réseaux du serveur (les rôles des cartes dans le Core).
+    /// Relit les plages du serveur (les adresses de ses cartes) ; les nouvelles sont gardées.
     pub fn refresh_nets(&self) {
         let nets = match &self.demo {
             Some(w) => w.nets(),
-            None => match self.core.shared() {
-                Ok(v) => scan::describe(&core::roles(&v)),
-                Err(e) => {
-                    tracing::warn!("WARN {e}");
-                    return;
-                }
-            },
+            None => scan::describe(),
         };
+        let here: Vec<Range> = nets.iter().map(NetInfo::range).collect();
         *self.nets.write().unwrap() = nets;
+        let changed = {
+            let _w = self.write.lock().unwrap();
+            self.inv.write().unwrap().learn_ranges(&here)
+        };
+        if changed {
+            self.save_inv();
+        }
+    }
+
+    /// Le serveur a des cartes média (réglées dans le Core) : il est lui-même ST 2110.
+    fn media(&self) -> bool {
+        self.shared().is_some_and(|v| core::has_media(&v))
     }
 
     /// L'inventaire changé, gardé.
@@ -134,49 +141,34 @@ impl App {
             None => scan::sweep(&nets),
         };
         let now = now_ms();
+        let media = self.media();
         {
             let _w = self.write.lock().unwrap();
             let mut inv = self.inv.write().unwrap();
             inv.observe(&seen, now);
-            // Ce serveur : nommé, ses adresses gardées comme IP fixes.
             let server = std::env::var("STRATA_SERVER_NAME")
                 .ok()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(hostname);
-            for n in &nets {
-                if n.mac.is_empty() {
-                    continue;
-                }
-                if let Some(d) = inv.devices.iter_mut().find(|d| {
-                    d.ifs
-                        .get(&n.net)
-                        .is_some_and(|i| i.mac == n.mac.to_ascii_lowercase())
-                }) {
-                    if !d.known {
-                        d.known = true;
-                        d.name = format!("Strata {server}");
-                        d.kind = "srv".into();
-                        d.st2110 = nets.iter().any(|x| x.net != Net::G);
-                    }
-                    if let Some(i) = d.ifs.get_mut(&n.net) {
-                        if i.want.is_empty() {
-                            i.want = i.ip.clone();
-                        }
-                    }
-                }
-            }
+            own_device(&mut inv, &nets, &server, media);
         }
         self.save_inv();
-        // Les noms des adresses vues (pas celles du serveur).
-        let own: Vec<_> = nets.iter().filter_map(|n| n.ip).collect();
-        let targets: Vec<(Net, std::net::Ipv4Addr)> = seen
+        // Les noms des adresses vues (pas celles du serveur), depuis l'adresse du serveur dans
+        // leur plage.
+        let own: Vec<_> = nets.iter().map(|n| n.ip).collect();
+        let targets: Vec<(std::net::Ipv4Addr, std::net::Ipv4Addr)> = seen
             .iter()
             .filter(|s| !own.contains(&s.ip))
-            .map(|s| (s.net, s.ip))
+            .filter_map(|s| {
+                nets.iter()
+                    .filter(|n| n.range().contains(s.ip))
+                    .max_by_key(|n| n.prefix)
+                    .map(|n| (n.ip, s.ip))
+            })
             .collect();
         let found = match &self.demo {
             Some(w) => w.names(&targets),
-            None => names::discover(&targets, &nets, &self.names, now),
+            None => names::discover(&targets, &self.names, now),
         };
         {
             let _w = self.write.lock().unwrap();
@@ -221,18 +213,62 @@ impl App {
         {
             let _w = self.write.lock().unwrap();
             let mut inv = self.inv.write().unwrap();
-            for (id, net, at) in attach {
-                if let Some(i) = inv
-                    .devices
-                    .iter_mut()
-                    .find(|d| d.id == id)
-                    .and_then(|d| d.ifs.get_mut(&net))
-                {
-                    i.at = at;
+            for (id, mac, at) in attach {
+                if let Some(d) = inv.devices.iter_mut().find(|d| d.id == id) {
+                    for a in d.addrs.iter_mut().filter(|a| a.mac == mac) {
+                        a.at = at.clone();
+                    }
                 }
             }
         }
         self.save_inv();
+    }
+}
+
+/// Ce serveur dans l'inventaire : ses adresses réunies en un équipement (ses cartes n'ont pas
+/// toujours des MAC voisines), nommé, ses adresses gardées comme IP fixes.
+fn own_device(inv: &mut Inventory, nets: &[NetInfo], server: &str, media: bool) {
+    let mine = |a: &inventory::Addr| {
+        nets.iter().any(|n| {
+            !n.mac.is_empty() && a.mac == n.mac.to_ascii_lowercase() && a.ip == n.ip.to_string()
+        })
+    };
+    let holders: Vec<usize> = (0..inv.devices.len())
+        .filter(|&x| inv.devices[x].addrs.iter().any(mine))
+        .collect();
+    let Some(&keep) = holders
+        .iter()
+        .find(|&&x| inv.devices[x].known)
+        .or(holders.first())
+    else {
+        return;
+    };
+    // Les autres (nouveaux, sans plan) lui donnent leurs adresses.
+    let gone: Vec<usize> = holders
+        .iter()
+        .copied()
+        .filter(|&x| x != keep && !inv.devices[x].known && inv.devices[x].flows.is_empty())
+        .collect();
+    let moved: Vec<inventory::Addr> = gone
+        .iter()
+        .flat_map(|&x| inv.devices[x].addrs.clone())
+        .collect();
+    inv.devices[keep].addrs.extend(moved);
+    let ids: Vec<String> = gone.iter().map(|&x| inv.devices[x].id.clone()).collect();
+    inv.devices.retain(|d| !ids.contains(&d.id));
+    let Some(d) = inv.devices.iter_mut().find(|d| d.addrs.iter().any(mine)) else {
+        return;
+    };
+    if !d.known {
+        d.known = true;
+        d.name = format!("Strata {server}");
+        d.kind = "srv".into();
+        d.st2110 = media;
+    }
+    for a in d.addrs.iter_mut() {
+        if mine(a) && a.want.is_empty() {
+            a.want = a.ip.clone();
+        }
     }
 }
 

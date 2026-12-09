@@ -12,7 +12,6 @@ use std::{
 
 use crate::{
     demo::World,
-    inventory::Net,
     nxos::{self, Binding, Group, MacEntry, Neighbor, Ptp, Version},
     ssh::{self, Login, Ssh},
     store,
@@ -20,6 +19,22 @@ use crate::{
 
 /// La relève : toutes les 10 s.
 pub const PERIOD: Duration = Duration::from_secs(10);
+
+/// Le réseau multicast que porte un switch (A ou B de la convention), ou aucun. Il dit sur quel
+/// réseau sont les groupes qu'il voit hors convention ; il range aussi le switch dans la topologie.
+#[derive(
+    Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+pub enum Side {
+    #[default]
+    #[serde(rename = "a")]
+    A,
+    #[serde(rename = "b")]
+    B,
+    /// Aucun (`g` : le switch de gestion de 0.2.0).
+    #[serde(rename = "g")]
+    Other,
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -39,7 +54,7 @@ pub struct SwitchDef {
     pub host: String,
     pub port: u16,
     pub user: String,
-    pub net: Net,
+    pub net: Side,
     pub role: Role,
 }
 
@@ -51,7 +66,7 @@ impl Default for SwitchDef {
             host: String::new(),
             port: 22,
             user: String::new(),
-            net: Net::A,
+            net: Side::A,
             role: Role::Leaf,
         }
     }

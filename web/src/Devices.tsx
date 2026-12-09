@@ -1,6 +1,7 @@
-// La page Équipements : ce que le scan voit sur les réseaux du serveur (gestion, média A, média B),
-// les équipements déclarés à la main, le plan des IP fixes, ses écarts et ses conflits. Les colonnes
-// se déplacent (glisser l'en-tête) et se trient (clic) ; l'ordre et le tri sont gardés par personne.
+// La page Équipements : ce que le scan voit sur les plages du serveur (les réseaux de ses cartes),
+// les équipements déclarés à la main, le plan des IP fixes, ses écarts et ses conflits, IP par IP.
+// En tête, les adresses : une sous-colonne par plage. Les colonnes se déplacent (glisser l'en-tête ;
+// les adresses ensemble) et se trient (clic) ; l'ordre et le tri sont gardés par personne.
 import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Download, Pin, RefreshCw, RotateCcw } from 'lucide-react';
 import { Dropdown, Field, Modal, Segmented, confirmDialog, openContextMenu, t, tc, toast } from '@strata/ui';
@@ -8,9 +9,9 @@ import { api } from './api';
 import { friendly } from './errors';
 import { usePoll } from './poll';
 import { usePref } from './prefs';
-import { fixOrder, ipNum, move, sortBy, type SortKey } from './sort';
-import type { Device, Devices as DevicesT, Me, Mode, NameSrc, Net, NetInfo } from './types';
-import { BottomTabs, Dot, KINDS, KindIcon, Kpi, NETS, NetDot, ago, clock, download, kindName, netName } from './ui';
+import { colOrder, ipNum, move, sortBy, type SortKey } from './sort';
+import type { AddrView, Cell, Device, Devices as DevicesT, IpRange, Me, Mode, NameSrc } from './types';
+import { BottomTabs, Dot, KINDS, KindIcon, Kpi, ago, clock, download, kindName } from './ui';
 
 type Filter = '' | '2110' | 'other' | 'new' | 'nofix' | 'dhcp' | 'conf' | 'off';
 
@@ -35,11 +36,13 @@ function keep(d: Device, f: Filter): boolean {
   }
 }
 
-/** Les colonnes, dans l'ordre par défaut : les adresses d'abord. */
-type Col = Net | 'name' | 'type' | 'vendor' | 'mac' | 'id' | 'seen';
-const COLS: readonly Col[] = ['g', 'a', 'b', 'name', 'type', 'vendor', 'mac', 'id', 'seen'];
+/** Les colonnes, dans l'ordre par défaut : le groupe des adresses (une sous-colonne par plage)
+ * d'abord. Le tri se fait sur une colonne ou une plage (`ip:<cidr>`). */
+type Col = 'ip' | 'name' | 'type' | 'vendor' | 'mac' | 'id' | 'seen';
+const COLS: readonly Col[] = ['ip', 'name', 'type', 'vendor', 'mac', 'id', 'seen'];
+type SortCol = Exclude<Col, 'ip'> | `ip:${string}`;
 interface Sort {
-  col: Col;
+  col: SortCol;
   dir: 1 | -1;
 }
 
@@ -47,14 +50,13 @@ const SRC: Record<NameSrc, string> = { lldp: 'LLDP', dns: 'DNS', mdns: 'mDNS', n
 
 /** Le nom montré : saisi à la main, sinon trouvé sur le réseau. */
 const label = (d: Device) => d.name || d.auto?.name || '';
-const shownIp = (d: Device, n: Net) => d.ifs[n]?.ip || d.ifs[n]?.want || '';
+const shown = (a: AddrView) => a.ip || a.want;
+/** Ses adresses dans une plage ("" : hors de toute plage), dans l'ordre des IP. */
+const inRange = (d: Device, r: string) => d.addrs.filter((a) => a.range === r && shown(a));
 
-function sortKey(d: Device, c: Col): SortKey {
+function sortKey(d: Device, c: SortCol): SortKey {
+  if (c.startsWith('ip:')) return ipNum(inRange(d, c.slice(3)).map(shown)[0]);
   switch (c) {
-    case 'g':
-    case 'a':
-    case 'b':
-      return ipNum(shownIp(d, c));
     case 'name':
       return label(d) || null;
     case 'type':
@@ -67,15 +69,15 @@ function sortKey(d: Device, c: Col): SortKey {
       return d.st2110 && d.id2110 ? d.id2110 : null;
     case 'seen':
       return d.seen || null;
+    default:
+      return null;
   }
 }
 
 function colName(c: Col): string {
   switch (c) {
-    case 'g':
-    case 'a':
-    case 'b':
-      return netName(c);
+    case 'ip':
+      return t('IP addresses');
     case 'name':
       return t('Name');
     case 'type':
@@ -101,45 +103,57 @@ function ModeTag({ mode }: { mode: Mode }) {
   );
 }
 
-function IpCell({ d, n }: { d: Device; n: Net }) {
-  const i = d.ifs[n];
-  const cell = d.cells[n];
-  if (cell === 'absent') return <span className="nw-tag warn">{t('Absent')}</span>;
-  const ip = shownIp(d, n);
-  if (!ip) return <span className="nw-muted">—</span>;
-  const forced = i && i.mode && i.mode !== 'auto' ? <ModeTag mode={i.mode} /> : null;
-  if (cell === 'conflict')
-    return (
-      <>
-        <span className="nw-mono nw-bad-text">{ip}</span> <span className="nw-tag bad">{t('Conflict')}</span> {forced}
-      </>
-    );
-  if (cell === 'diff')
-    return (
-      <span title={`${t('Fixed IP')} ${i?.want}`}>
-        <span className="nw-mono nw-t2">{ip}</span> <span className="nw-tag warn nw-mono">{i?.want}</span> {forced}
-      </span>
-    );
-  if (cell === 'unset')
-    return (
-      <>
-        <span className="nw-mono nw-t2">{ip}</span> <span className="nw-tag">{t('Not fixed')}</span>
-      </>
-    );
-  if (cell === 'dhcp')
-    return (
-      <>
-        <span className="nw-mono nw-t2">{ip}</span>{' '}
-        {forced ?? (
-          <span className="nw-tag" title={`DHCP snooping · ${d.dhcpBy[n] ?? ''}`}>
-            DHCP
-          </span>
-        )}
-      </>
-    );
+/** Une adresse dans le tableau : son IP et son badge. */
+function IpLine({ a, d }: { a: AddrView; d: Device }) {
+  const ip = shown(a);
+  const forced = a.mode !== 'auto' ? <ModeTag mode={a.mode} /> : null;
+  switch (a.cell) {
+    case 'conflict':
+      return (
+        <span className="nw-ipl" title={d.with.join(', ')}>
+          <span className="nw-mono nw-bad-text">{ip}</span> <span className="nw-tag bad">{t('Conflict')}</span> {forced}
+        </span>
+      );
+    case 'diff':
+      return (
+        <span className="nw-ipl" title={`${t('Fixed IP')} ${a.want}`}>
+          <span className="nw-mono nw-t2">{ip}</span> <span className="nw-tag warn nw-mono">{a.want}</span> {forced}
+        </span>
+      );
+    case 'unset':
+      return (
+        <span className="nw-ipl">
+          <span className="nw-mono nw-t2">{ip}</span> <span className="nw-tag">{t('Not fixed')}</span>
+        </span>
+      );
+    case 'dhcp':
+      return (
+        <span className="nw-ipl">
+          <span className="nw-mono nw-t2">{ip}</span>{' '}
+          {forced ?? (
+            <span className="nw-tag" title={`DHCP snooping · ${a.by}`}>
+              DHCP
+            </span>
+          )}
+        </span>
+      );
+    default:
+      return (
+        <span className="nw-ipl">
+          <span className="nw-mono">{ip}</span> {forced}
+        </span>
+      );
+  }
+}
+
+function IpCell({ d, r }: { d: Device; r: string }) {
+  const list = inRange(d, r);
+  if (!list.length) return d.absent.includes(r) ? <span className="nw-tag warn">{t('Absent')}</span> : <span className="nw-muted">—</span>;
   return (
     <>
-      <span className="nw-mono">{ip}</span> {forced}
+      {list.map((a, k) => (
+        <IpLine key={k} a={a} d={d} />
+      ))}
     </>
   );
 }
@@ -159,12 +173,8 @@ function NameCell({ d }: { d: Device }) {
   );
 }
 
-function cellOf(d: Device, c: Col, now: number): ReactNode {
+function cellOf(d: Device, c: Exclude<Col, 'ip'>, now: number): ReactNode {
   switch (c) {
-    case 'g':
-    case 'a':
-    case 'b':
-      return <IpCell d={d} n={c} />;
     case 'name':
       return <NameCell d={d} />;
     case 'type':
@@ -223,7 +233,7 @@ async function removeDevices(list: Device[]): Promise<boolean> {
 
 export function Devices({ me, focus }: { me: Me; focus?: string }) {
   const [data, refresh] = usePoll<DevicesT>('/api/devices', 5000);
-  const [net, setNet] = useState<'' | Net>('');
+  const [net, setNet] = useState('');
   const [filter, setFilter] = useState<Filter>('');
   const [open, setOpen] = useState<Device | 'new' | null>(null);
   const [sel, setSel] = useState<string | null>(focus ?? null);
@@ -232,9 +242,18 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
   const [sort, setSort] = usePref<Sort | null>('devices.sort', null);
   const [drag, setDrag] = useState<Col | null>(null);
   const [over, setOver] = useState<{ col: Col; after: boolean } | null>(null);
-  const order = useMemo(() => fixOrder(savedOrder, COLS), [savedOrder]);
-  const custom = !!sort || order.some((c, i) => c !== COLS[i]);
+  // L'ordre gardé ne dépend pas du nombre de plages : le groupe des adresses y est une colonne.
+  const order = useMemo(() => colOrder(savedOrder, COLS), [savedOrder]);
   const devices = data?.devices ?? [];
+  const ranges = data?.ranges ?? [];
+  // Les sous-colonnes : chaque plage, puis « Autres » s'il y a des adresses hors de toute plage.
+  const rcols = useMemo(() => {
+    const v = ranges.map((r) => r.cidr);
+    if (devices.some((d) => d.addrs.some((a) => a.range === '' && shown(a)))) v.push('');
+    return v;
+  }, [ranges, devices]);
+  const validSort = !!sort && (sort.col.startsWith('ip:') ? rcols.includes(sort.col.slice(3)) : COLS.includes(sort.col as Col));
+  const custom = !!sort || order.some((c, i) => c !== COLS[i]);
   const manage = me.rights.manage;
   useEffect(() => {
     if (!focus || !data) return;
@@ -250,9 +269,9 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
     const ids = new Set(data.devices.map((d) => d.id));
     if ([...picked].some((id) => !ids.has(id))) setPicked(new Set([...picked].filter((id) => ids.has(id))));
   }, [data]);
-  const inNet = devices.filter((d) => !net || d.ifs[net]);
+  const inNet = devices.filter((d) => !net || d.addrs.some((a) => a.range === net));
   const kept = inNet.filter((d) => keep(d, filter));
-  const rows = sort && COLS.includes(sort.col) ? sortBy(kept, (d) => sortKey(d, sort.col), sort.dir) : kept;
+  const rows = sort && validSort ? sortBy(kept, (d) => sortKey(d, sort.col), sort.dir) : kept;
   const count = (f: Filter) => inNet.filter((d) => keep(d, f)).length;
   const scan = async () => {
     try {
@@ -262,9 +281,8 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
       toast(friendly(e), 'error');
     }
   };
-  const nets = data?.nets ?? [];
   const now = data?.now ?? Date.now();
-  const toggleSort = (c: Col) => setSort(sort?.col === c ? { col: c, dir: sort.dir === 1 ? -1 : 1 } : { col: c, dir: 1 });
+  const toggleSort = (c: SortCol) => setSort(sort?.col === c ? { col: c, dir: sort.dir === 1 ? -1 : 1 } : { col: c, dir: 1 });
   const dropAt = (e: DragEvent, c: Col) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     return { col: c, after: e.clientX > r.left + r.width / 2 };
@@ -286,16 +304,12 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
           <button type="button" className={net === '' ? 'on' : ''} onClick={() => setNet('')}>
             {t('All')}
           </button>
-          {NETS.map((n) => {
-            const info = nets.find((x) => x.net === n);
-            return (
-              <button key={n} type="button" className={net === n ? 'on' : ''} onClick={() => setNet(n)}>
-                <NetDot net={n} />
-                {netName(n)}
-                {info && <small className="nw-mono">{`${info.iface} · ${info.cidr}`}</small>}
-              </button>
-            );
-          })}
+          {ranges.map((r) => (
+            <button key={r.cidr} type="button" className={net === r.cidr ? 'on' : ''} onClick={() => setNet(r.cidr)}>
+              {r.cidr}
+              {r.iface && <small className="nw-mono">{r.iface}</small>}
+            </button>
+          ))}
         </div>
         <div className="nw-sp" />
         {manage && pickedRows.length > 0 && (
@@ -350,11 +364,11 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
           <Kpi label={t('No fixed IP')} value={count('nofix')} />
           <Kpi label={t('Conflicts')} value={count('conf')} />
         </div>
-        <div className="nw-card">
+        <div className="nw-card nw-wide">
           <table className="nw-devs">
             <thead>
               <tr>
-                <th className="nw-lead">
+                <th className="nw-lead" rowSpan={2}>
                   <span className="nw-st">
                     {manage && <Tick on={allPicked} part={!allPicked && pickedRows.length > 0} onChange={pickAll} title={t('All')} />}
                     {custom && (
@@ -373,45 +387,66 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
                     )}
                   </span>
                 </th>
-                {order.map((c) => (
-                  <th
-                    key={c}
-                    draggable
-                    data-col={c}
-                    className={`nw-th ${sort?.col === c ? 'sorted' : ''} ${drag === c ? 'drag' : ''} ${over?.col === c && drag !== c ? (over.after ? 'drop-r' : 'drop-l') : ''}`}
-                    onClick={() => toggleSort(c)}
-                    onDragStart={(e) => {
-                      setDrag(c);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', c);
-                    }}
-                    onDragOver={(e) => {
-                      if (!drag) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      const o = dropAt(e, c);
-                      if (o.col !== over?.col || o.after !== over?.after) setOver(o);
-                    }}
-                    onDragLeave={() => setOver((o) => (o?.col === c ? null : o))}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (drag) setOrder(move(order, drag, c, dropAt(e, c).after));
-                      setDrag(null);
-                      setOver(null);
-                    }}
-                    onDragEnd={() => {
-                      setDrag(null);
-                      setOver(null);
-                    }}
-                  >
-                    <span className="nw-thl">
-                      {(c === 'g' || c === 'a' || c === 'b') && <NetDot net={c} />}
-                      {colName(c)}
-                      {sort?.col === c && (sort.dir === 1 ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
-                    </span>
-                  </th>
-                ))}
+                {order.map((c) => {
+                  if (c === 'ip' && !rcols.length) return null;
+                  const group = c === 'ip';
+                  const sorted = !group && sort?.col === c;
+                  return (
+                    <th
+                      key={c}
+                      draggable
+                      data-col={c}
+                      colSpan={group ? rcols.length : undefined}
+                      rowSpan={group ? undefined : 2}
+                      className={`nw-th ${group ? 'nw-ipg' : ''} ${sorted ? 'sorted' : ''} ${drag === c ? 'drag' : ''} ${over?.col === c && drag !== c ? (over.after ? 'drop-r' : 'drop-l') : ''}`}
+                      onClick={group ? undefined : () => toggleSort(c)}
+                      onDragStart={(e) => {
+                        setDrag(c);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', c);
+                      }}
+                      onDragOver={(e) => {
+                        if (!drag) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        const o = dropAt(e, c);
+                        if (o.col !== over?.col || o.after !== over?.after) setOver(o);
+                      }}
+                      onDragLeave={() => setOver((o) => (o?.col === c ? null : o))}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (drag) setOrder(move(order, drag, c, dropAt(e, c).after));
+                        setDrag(null);
+                        setOver(null);
+                      }}
+                      onDragEnd={() => {
+                        setDrag(null);
+                        setOver(null);
+                      }}
+                    >
+                      <span className="nw-thl">
+                        {colName(c)}
+                        {sorted && (sort.dir === 1 ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+                      </span>
+                    </th>
+                  );
+                })}
               </tr>
+              {order.includes('ip') && rcols.length > 0 && (
+                <tr className="nw-sub">
+                  {rcols.map((r) => {
+                    const k = `ip:${r}` as SortCol;
+                    return (
+                      <th key={r} className={`nw-th ${sort?.col === k ? 'sorted' : ''}`} onClick={() => toggleSort(k)}>
+                        <span className="nw-thl">
+                          {r || t('Others')}
+                          {sort?.col === k && (sort.dir === 1 ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+                        </span>
+                      </th>
+                    );
+                  })}
+                </tr>
+              )}
             </thead>
             <tbody>
               {rows.map((d) => (
@@ -439,9 +474,17 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
                       <Dot tone={d.online ? 'ok' : undefined} hollow={!d.seen} />
                     </span>
                   </td>
-                  {order.map((c) => (
-                    <td key={c}>{cellOf(d, c, now)}</td>
-                  ))}
+                  {order.map((c) =>
+                    c === 'ip' ? (
+                      rcols.map((r) => (
+                        <td key={`ip:${r}`} className="nw-ipc">
+                          <IpCell d={d} r={r} />
+                        </td>
+                      ))
+                    ) : (
+                      <td key={c}>{cellOf(d, c, now)}</td>
+                    ),
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -466,7 +509,7 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
         <DeviceDialog
           d={open === 'new' ? null : open}
           all={devices}
-          nets={nets}
+          ranges={ranges}
           readOnly={!manage}
           onClose={() => setOpen(null)}
           onDone={() => {
@@ -479,15 +522,42 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
   );
 }
 
-/** Le réseau d'une carte (`192.168.10.0/24` → `192.168.10.`), pour proposer une IP. */
-function base(n: NetInfo | undefined): string | null {
-  if (!n || n.prefix < 24) return null;
-  return n.cidr.split('/')[0].split('.').slice(0, 3).join('.') + '.';
+/** La plage (la plus précise) qui contient une IP, ou "". */
+export function rangeOf(ip: string, ranges: IpRange[]): string {
+  const n = ipNum(ip);
+  if (n === null) return '';
+  let best = '';
+  let bestLen = -1;
+  for (const r of ranges) {
+    const [base, len] = r.cidr.split('/');
+    const b = ipNum(base);
+    const p = Number(len);
+    if (b === null || !(p >= 0 && p <= 32)) continue;
+    const size = 2 ** (32 - p);
+    if (Math.floor(n / size) === Math.floor(b / size) && p > bestLen) {
+      best = r.cidr;
+      bestLen = p;
+    }
+  }
+  return best;
 }
 
-function DeviceDialog({ d, all, nets, readOnly, onClose, onDone }: { d: Device | null; all: Device[]; nets: NetInfo[]; readOnly: boolean; onClose: () => void; onDone: () => void }) {
+/** Une ligne d'IP de la fenêtre : l'adresse qu'elle était (MAC, IP vue, IP voulue) et ce qu'on veut. */
+interface Line {
+  key: number;
+  mac: string;
+  ip: string;
+  was: string;
+  want: string;
+  mode: Mode;
+  cell: Cell | null;
+}
+
+let lineKey = 0;
+const blank = (): Line => ({ key: ++lineKey, mac: '', ip: '', was: '', want: '', mode: 'auto', cell: null });
+
+function DeviceDialog({ d, all, ranges, readOnly, onClose, onDone }: { d: Device | null; all: Device[]; ranges: IpRange[]; readOnly: boolean; onClose: () => void; onDone: () => void }) {
   const fresh = !d || !d.known;
-  const last = (d?.ifs.g?.ip || d?.ifs.g?.want || '').split('.')[3] ?? '';
   const [name, setName] = useState(d?.name ?? '');
   const [kind, setKind] = useState(d?.kind ?? 'q');
   const [mac, setMac] = useState(d?.mac ?? '');
@@ -498,22 +568,23 @@ function DeviceDialog({ d, all, nets, readOnly, onClose, onDone }: { d: Device |
     return 0;
   }, [all]);
   const [id, setId] = useState(String(d?.id2110 || ''));
-  const suggest = (n: Net): string => {
-    const i = d?.ifs[n];
-    if (i?.want) return i.want;
-    if (d && fresh && i?.ip) return i.ip;
-    const b = base(nets.find((x) => x.net === n));
-    return d && fresh && b && last && n !== 'g' ? b + last : '';
-  };
-  const [want, setWant] = useState<Record<Net, string>>({ g: suggest('g'), a: suggest('a'), b: suggest('b') });
+  // Une ligne par adresse ; un équipement encore jamais enregistré se voit proposer ses IP vues.
+  const [lines, setLines] = useState<Line[]>(() => {
+    const v = (d?.addrs ?? [])
+      .filter((a) => a.ip || a.want)
+      .map((a) => ({ key: ++lineKey, mac: a.mac, ip: a.ip, was: a.want, want: a.want || (fresh ? a.ip : ''), mode: a.mode, cell: a.cell }));
+    return v.length ? v : [blank()];
+  });
+  const [added, setAdded] = useState<number | null>(null);
   const [assign, setAssign] = useState<'dhcp' | 'manual'>(d?.assign ?? 'dhcp');
-  const [modes, setModes] = useState<Record<Net, Mode>>({ g: d?.ifs.g?.mode ?? 'auto', a: d?.ifs.a?.mode ?? 'auto', b: d?.ifs.b?.mode ?? 'auto' });
   const [busy, setBusy] = useState(false);
   const seenMac = !!d && d.seen > 0 && !!d.mac;
-  const at = NETS.map((n) => d?.ifs[n]?.at).filter(Boolean) as string[];
+  const at = [...new Set((d?.addrs ?? []).map((a) => a.at).filter(Boolean))];
+  const set = (key: number, x: Partial<Line>) => setLines(lines.map((l) => (l.key === key ? { ...l, ...x } : l)));
   const save = async () => {
     setBusy(true);
-    const body = { name, kind, mac: seenMac ? '' : mac, st2110: st, id2110: st ? Number(id) || 0 : 0, assign, want, modes };
+    const addrs = lines.map(({ mac: m, ip, was, want, mode }) => ({ mac: m, ip, was, want, mode }));
+    const body = { name, kind, mac: seenMac ? '' : mac, st2110: st, id2110: st ? Number(id) || 0 : 0, assign, addrs };
     try {
       if (d) await api('PUT', `/api/devices/${d.id}`, body);
       else await api('POST', '/api/devices', body);
@@ -593,32 +664,44 @@ function DeviceDialog({ d, all, nets, readOnly, onClose, onDone }: { d: Device |
         </div>
         <Field label={t('Fixed IPs')} group>
           <div className="nw-ifs">
-            {NETS.filter((n) => n === 'g' || st).map((n) => {
-              const i = d?.ifs[n];
-              const bad = d?.cells[n] === 'conflict';
+            {lines.map((l) => {
+              const r = rangeOf(l.want || l.ip, ranges);
+              const bad = l.cell === 'conflict';
               return (
-                <div key={n} className="nw-ifr">
-                  <span className="nw-st">
-                    <NetDot net={n} />
-                    {netName(n)}
-                  </span>
-                  <input className="nw-mono" value={want[n]} placeholder="—" onChange={(e) => setWant({ ...want, [n]: e.target.value })} />
+                <div key={l.key} className="nw-ifr">
+                  <span className={`nw-mono ${r ? 'nw-t2' : 'nw-muted'}`}>{r || '—'}</span>
+                  <input className="nw-mono" value={l.want} placeholder="—" autoFocus={added === l.key} onChange={(e) => set(l.key, { want: e.target.value })} />
                   <span className={`nw-mono ${bad ? 'nw-bad-text' : 'nw-muted'}`} title={bad && d ? d.with.join(', ') : undefined}>
-                    {i?.ip || (d ? '—' : '')}
+                    {l.ip || (d && l.was ? '—' : '')}
                   </span>
                   <Segmented
                     className="nw-mode"
-                    value={modes[n]}
+                    value={l.mode}
                     options={[
                       { value: 'auto', label: t('Auto') },
                       { value: 'fixed', label: t('Fixed') },
                       { value: 'dhcp', label: 'DHCP' },
                     ]}
-                    onChange={(v) => setModes({ ...modes, [n]: v })}
+                    onChange={(v) => set(l.key, { mode: v })}
                   />
                 </div>
               );
             })}
+            {!readOnly && (
+              <div>
+                <button
+                  type="button"
+                  className="st-btn small"
+                  onClick={() => {
+                    const n = blank();
+                    setLines([...lines, n]);
+                    setAdded(n.key);
+                  }}
+                >
+                  + IP
+                </button>
+              </div>
+            )}
           </div>
         </Field>
         <div className="nw-row2">

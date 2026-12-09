@@ -49,3 +49,17 @@ export function move<C>(order: C[], from: C, to: C, after: boolean): C[] {
   rest.splice(after ? i + 1 : i, 0, from);
   return rest;
 }
+
+/**
+ * L'ordre des colonnes gardé, remis d'aplomb, avec le groupe des adresses (`ip`) : les colonnes
+ * Gestion / Média A / Média B de 0.2.0 (`g`, `a`, `b`) deviennent ce groupe, à la place de la
+ * première d'entre elles.
+ */
+export function colOrder<C extends string>(saved: unknown, all: readonly C[]): C[] {
+  if (!Array.isArray(saved)) return fixOrder(saved, all);
+  const old = ['g', 'a', 'b'];
+  const at = saved.findIndex((c) => old.includes(c as string));
+  const list = saved.filter((c) => !old.includes(c as string));
+  if (at >= 0 && !list.includes('ip')) list.splice(Math.min(at, list.length), 0, 'ip');
+  return fixOrder(list, all);
+}

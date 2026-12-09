@@ -3,32 +3,50 @@
 Le réseau d'un serveur Strata : les équipements, les switchs Cisco Nexus, la topologie et le plan
 d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata Core.
 
-- **Équipements** : scan des réseaux des cartes du serveur (Gestion, Média A, Média B : les rôles
-  `management`, `media1`, `media2` réglés dans le Core, Matériel › Réseau). Ping ICMP « datagram »
-  sans root (repli : connexion TCP), puis la table ARP du noyau pour les MAC ; constructeur d'après
+- **Équipements** : scan des plages IPv4 des cartes du serveur (réseau, masque et interface lus
+  sur la machine : eno1, ens1f0…, hors `lo` et interfaces virtuelles, préfixe /8 à /30 ; une plage
+  qui n'est plus sur la machine reste tant qu'elle a des adresses). Ping ICMP « datagram » sans
+  root (repli : connexion TCP), puis la table ARP du noyau pour les MAC ; constructeur d'après
   l'OUI. Les équipements hors ligne restent (dernier passage), ceux déclarés à la main aussi.
-  Le plan des IP fixes par réseau, ses écarts et ses conflits (une IP, deux MAC). Badge de chaque
-  IP : « Fixe » (vue = déclarée), « Non fixée » (aucune IP fixe déclarée), « DHCP » seulement si
-  le DHCP snooping d'un Nexus a vu le bail (`show ip dhcp snooping binding`, même IP et même MAC) ;
-  un badge peut être choisi à la main (Auto | Fixe | DHCP), les écarts et conflits restent
-  signalés. Attribution « Réservation DHCP » : export des réservations pour dnsmasq ou ISC dhcpd
-  (pas de serveur DHCP intégré) ; « Manuelle » : rien de plus.
+  Un équipement a une liste d'adresses (MAC, IP vue, IP déclarée) : plusieurs ports, plusieurs IP,
+  même dans une seule plage ; chacune est rangée dans la plage qui la contient. Écarts (vue ≠
+  déclarée) et conflits (une IP, deux MAC) IP par IP. Badge de chaque IP : « Fixe » (vue =
+  déclarée), « Non fixée » (aucune IP déclarée), « DHCP » seulement si le DHCP snooping d'un
+  Nexus a vu le bail (`show ip dhcp snooping binding`, même IP et même MAC) ; un badge peut être
+  choisi à la main par IP (Auto | Fixe | DHCP), les écarts et conflits restent signalés.
+  Attribution « Réservation DHCP » : export des réservations, une par adresse (suffixes `-1`, `-2`
+  si l'équipement en a plusieurs), pour dnsmasq ou ISC dhcpd (pas de serveur DHCP intégré) ;
+  « Manuelle » : rien de plus.
+- **Migration 0.2.0** : au premier démarrage, les IP Gestion / Média A / Média B de chaque
+  équipement deviennent ses adresses (rangées dans la plage qui les contient), sans rien perdre ;
+  le fichier d'origine est gardé dans `devices-0.2.json`.
 - **Noms** : le nom saisi à la main passe avant tout ; sinon le sysName LLDP vu par les Nexus (MAC
   du châssis ou du port, ou adresse de gestion annoncée), le DNS inverse (résolveur du système),
   le mDNS (PTR `x.x.x.x.in-addr.arpa` vers 224.0.0.251:5353, réponse unicast, depuis l'adresse du
   serveur sur ce réseau) puis le NetBIOS (node status, UDP 137). Sans root ; questions en
   parallèle limitées, délai < 1 s, réponses gardées 30 min (10 min sans nom). Le registre NMOS
   n'est pas utilisé : le Core ne l'expose pas aux plugins.
-- **Tableau** : colonnes déplaçables (glisser l'en-tête) et triables (clic) ; ordre et tri gardés
-  dans le navigateur, par utilisateur. Suppression d'un ou de plusieurs équipements (avec leurs
+- **Tableau** : un groupe « Adresses IP », une sous-colonne par plage (plusieurs IP l'une sous
+  l'autre), en premier par défaut ; le groupe se déplace d'un bloc. Colonnes déplaçables (glisser
+  l'en-tête) et triables (clic ; une sous-colonne IP sur sa première IP, en ordre numérique) ;
+  ordre et tri gardés dans le navigateur, par utilisateur, quel que soit le nombre de plages.
+  Filtres : « Tous » puis une plage. Suppression d'un ou de plusieurs équipements (avec leurs
   flux du plan s'ils en ont) ; encore sur le réseau, ils reviennent au scan suivant comme nouveaux.
+- **Choix d'un équipement** : un champ de recherche (nom, MAC avec ou sans séparateurs, toutes les
+  IP, constructeur, type, ID 2110), plusieurs mots, résultats classés (début de champ, puis début
+  de mot), partie trouvée surlignée, flèches, Entrée, Échap.
 - **Switchs** : Cisco Nexus relevés en SSH toutes les 10 s (NX-OS, commandes `| json`) : version,
   interfaces et erreurs, groupes IGMP et routes multicast, PTP, voisins LLDP, table MAC,
   ressources, températures. Façade des ports, journal, coupure d'un port.
-- **Topologie** : déduite des voisins LLDP entre switchs et des tables MAC pour les équipements.
+- **Topologie** : déduite des voisins LLDP entre switchs et des tables MAC pour les équipements ;
+  une vue par plage (les liens qui portent une adresse de la plage) ou tout. Un switch peut porter
+  le réseau multicast A ou B (placement, écarts multicast) ; le rouge et le bleu sont réservés au
+  multicast 239.x.
 - **Multicast** : le plan ST 2110 par émetteur, ses contrôles, l'export CSV et les écarts (groupes
-  vus sur les switchs hors convention ou hors plan, avec l'adresse proposée). « Utilisé par » : les
-  flux du Core (`/api/hardware/shared`).
+  vus sur les switchs hors convention ou hors plan, avec l'adresse proposée). Seuls les équipements
+  marqués ST 2110 sont proposés. Un émetteur se modifie (nom, ID, nombre de flux par norme ; un ID
+  changé recalcule ses adresses, après confirmation) ou se retire du plan (ses ID sont libérés,
+  l'équipement reste). « Utilisé par » : les flux du Core (`/api/hardware/shared`).
 
 ## Convention multicast
 
@@ -67,4 +85,4 @@ STRATA_NETWORK_DEMO=1 STRATA_NETWORK_DEV=1 STRATA_APP_DATA=data cargo run --rele
 mêmes commandes NX-OS que de vrais switchs, avec des noms trouvés (LLDP, DNS, mDNS, NetBIOS) et
 des baux DHCP vus par le snooping. `STRATA_NETWORK_DEV=1` : un utilisateur de
 développement sans le Core. Interface : `cd web && npm run dev` (http://localhost:5173) ;
-`npm test` : le tri des colonnes.
+`npm test` : le tri des colonnes et la recherche d'un équipement.

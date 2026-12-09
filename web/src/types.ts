@@ -1,6 +1,7 @@
 // Ce que renvoie le serveur de Network.
-export type Net = 'g' | 'a' | 'b';
-export type Cell = 'none' | 'fixed' | 'unset' | 'dhcp' | 'diff' | 'conflict' | 'absent';
+/** Le réseau multicast d'un switch : A, B, ou aucun (`g`). */
+export type Side = 'a' | 'b' | 'g';
+export type Cell = 'none' | 'fixed' | 'unset' | 'dhcp' | 'diff' | 'conflict';
 /** Le badge d'une adresse : calculé, ou choisi à la main. */
 export type Mode = 'auto' | 'fixed' | 'dhcp';
 /** D'où vient un nom trouvé sur le réseau. */
@@ -17,21 +18,28 @@ export interface Me {
   cockpit: string | null;
 }
 
-export interface NetInfo {
-  net: Net;
-  iface: string;
-  ip: string;
+/** Une plage : le réseau d'une carte du serveur. */
+export interface IpRange {
   cidr: string;
-  prefix: number;
+  iface: string;
+  /** L'adresse du serveur dans la plage (null : la carte n'est plus là). */
+  ip: string | null;
+  here: boolean;
 }
 
-export interface IfaceView {
+/** Une adresse d'un équipement. */
+export interface AddrView {
+  /** Sa plage ("" : aucune). */
+  range: string;
   mac: string;
   ip: string;
   want: string;
   seen: number;
   at: string;
   mode: Mode;
+  cell: Cell;
+  /** Le switch dont le snooping DHCP a vu le bail. */
+  by: string;
 }
 
 export interface Device {
@@ -55,15 +63,15 @@ export interface Device {
   dhcp: boolean;
   conflict: boolean;
   with: string[];
-  cells: Partial<Record<Net, Cell>>;
-  /** Le switch dont le snooping DHCP a vu le bail. */
-  dhcpBy: Partial<Record<Net, string>>;
-  ifs: Partial<Record<Net, IfaceView>>;
+  /** Les plages des équipements ST 2110 où il n'a rien. */
+  absent: string[];
+  /** Ses adresses, dans l'ordre des IP. */
+  addrs: AddrView[];
   flows: number;
 }
 
 export interface Devices {
-  nets: NetInfo[];
+  ranges: IpRange[];
   devices: Device[];
   scanning: boolean;
   scanned: number;
@@ -90,7 +98,7 @@ export interface SwitchSum {
   host: string;
   port: number;
   user: string;
-  net: Net;
+  net: Side;
   role: Role;
   hasSecret: boolean;
   tone: 'ok' | 'warn' | 'bad' | 'off';
@@ -159,8 +167,8 @@ export interface TNode {
   kind: string;
   name: string;
   ip: string;
-  ips: Partial<Record<Net, string>>;
-  net: Net | null;
+  ips: { range: string; ip: string }[];
+  side: Side | null;
   role: Role | null;
   tone: string;
   offline: boolean;
@@ -172,7 +180,11 @@ export interface TNode {
 export interface TLink {
   from: string;
   to: string;
-  net: Net;
+  /** Les plages qui passent par ce lien. */
+  ranges: string[];
+  /** Le switch joint par son port de gestion. */
+  mgmt: string | null;
+  conflict: boolean;
   load: number;
   count: number;
   speed: number;
@@ -185,11 +197,22 @@ export interface Run {
   count: number;
 }
 
-export interface Emitter {
-  device: string;
+/** Un équipement à choisir : de quoi le chercher. */
+export interface PickItem {
+  id: string;
   name: string;
   mac: string;
   ip: string;
+  ips: string[];
+  vendor: string;
+  kind: string;
+  id2110: number;
+}
+
+export interface Emitter extends Omit<PickItem, 'id'> {
+  device: string;
+  /** Le nom saisi ("" : celui trouvé sur le réseau). */
+  label: string;
   id: number;
   reserved: [number, number];
   runs: Run[];
@@ -238,7 +261,7 @@ export interface Mcast {
   problems: Problem[];
   deviations: Deviation[];
   total: number;
-  candidates: { id: string; name: string; mac: string; ip: string }[];
+  candidates: PickItem[];
   freeId: number;
   parts: number[];
   core: boolean;

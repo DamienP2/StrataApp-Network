@@ -1,6 +1,7 @@
 //! Ce que Network demande au Core, sur la machine (`STRATA_CORE_URL`, sans session) : le matériel
-//! partagé (`/api/hardware/shared`) — les cartes réseau et leur rôle (`management`, `media1`,
-//! `media2`) et les flux ST 2110 du Core (la colonne « Utilisé par » du plan multicast).
+//! partagé (`/api/hardware/shared`) — si le serveur a des cartes média (`media1`) et les flux
+//! ST 2110 du Core (la colonne « Utilisé par » du plan multicast). Les plages des équipements
+//! sont lues sur la machine (`scan::describe`), pas ici.
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -8,8 +9,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-
-use crate::inventory::Net;
 
 const APP_HEADER: &str = "X-Strata-App";
 
@@ -64,38 +63,11 @@ impl Core {
     }
 }
 
-/// Une carte réseau du serveur et son rôle.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Role {
-    pub net: Net,
-    pub iface: String,
-    pub ip: Option<Ipv4Addr>,
-    /// La longueur du préfixe, si le Core la donne.
-    pub prefix: Option<u8>,
-}
-
-/// Les rôles de `network` : `management` (Gestion), `media1` (Média A), `media2` (Média B).
-pub fn roles(shared: &Value) -> Vec<Role> {
-    [
-        ("management", Net::G),
-        ("media1", Net::A),
-        ("media2", Net::B),
-    ]
-    .into_iter()
-    .filter_map(|(k, net)| {
-        let r = &shared["network"][k];
-        let iface = r["interface"]
-            .as_str()
-            .filter(|s| !s.is_empty())?
-            .to_string();
-        Some(Role {
-            net,
-            iface,
-            ip: r["ip"].as_str().and_then(|s| s.parse().ok()),
-            prefix: r["prefix"].as_u64().map(|p| p.min(32) as u8),
-        })
-    })
-    .collect()
+/// Le serveur a une carte média (`media1`) : il est lui-même un équipement ST 2110.
+pub fn has_media(shared: &Value) -> bool {
+    shared["network"]["media1"]["interface"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
 }
 
 /// Un flux ST 2110 du Core.
@@ -174,13 +146,10 @@ mod tests {
                 {"id": "xs", "name": "XS", "direction": "input", "essence": "video", "codec": "jpegxs", "red": "239.10.2.1:5004"}
             ]
         });
-        let r = roles(&v);
-        assert_eq!(r.len(), 2);
-        assert_eq!(
-            (r[0].net, r[0].iface.as_str(), r[0].ip),
-            (Net::G, "eno1", Some("10.0.0.10".parse().unwrap()))
-        );
-        assert_eq!(r[1].net, Net::A);
+        assert!(has_media(&v));
+        assert!(!has_media(
+            &json!({"network": {"media1": {"interface": ""}}})
+        ));
         let f = flows(&v);
         assert_eq!(f.len(), 3);
         assert_eq!(f[0].red, Some(("239.21.1.1".parse().unwrap(), 20000)));

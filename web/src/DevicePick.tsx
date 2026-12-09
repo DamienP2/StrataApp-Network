@@ -1,46 +1,71 @@
-// Le choix d'un équipement : son nom, sa MAC et son IP de gestion (en mono, plus discrètes), avec
-// une recherche sur les trois quand la liste est longue. Aux couleurs de la liste de @strata/ui.
+// Le choix d'un équipement : un champ où l'on tape, qui cherche dans le nom, la MAC, les IP, le
+// constructeur, le type et l'ID 2110 (search.ts), les résultats classés, la partie trouvée
+// surlignée ; flèches, Entrée, Échap. Chaque résultat : nom, MAC, IP et constructeur sur une ligne.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown } from 'lucide-react';
-import { t } from '@strata/ui';
+import { Check, Search } from 'lucide-react';
+import { pieces, search, type Found, type Hits } from './search';
+import type { PickItem } from './types';
+import { kindName } from './ui';
 
-export interface PickItem {
-  id: string;
-  name: string;
-  mac: string;
-  ip: string;
+export type { PickItem };
+
+function Marked({ text, at }: { text: string; at?: [number, number][] }) {
+  return (
+    <>
+      {pieces(text, at).map((p, k) =>
+        p.on ? (
+          <mark key={k} className="nw-hl">
+            {p.t}
+          </mark>
+        ) : (
+          p.t
+        ),
+      )}
+    </>
+  );
 }
 
-/** Les lignes qui contiennent ce texte (nom, MAC avec ou sans séparateurs, IP). */
-export function matches(x: PickItem, q: string): boolean {
-  const s = q.trim().toLowerCase();
-  if (!s) return true;
-  const bare = s.replace(/[:.-]/g, '');
-  return x.name.toLowerCase().includes(s) || x.ip.includes(s) || x.mac.includes(s) || (bare.length > 1 && x.mac.replace(/:/g, '').includes(bare));
+/** La ligne discrète : MAC, IP (celle trouvée, sinon la première), constructeur, ID trouvé. */
+function Meta({ x, hits }: { x: PickItem; hits: Hits }) {
+  const k = x.ips.findIndex((_, i) => hits[`ip${i}`]);
+  const ip = k >= 0 ? x.ips[k] : x.ip;
+  const parts: [string, [number, number][] | undefined][] = [
+    [x.mac, hits.mac],
+    [ip, k >= 0 ? hits[`ip${k}`] : undefined],
+    [x.vendor, hits.vendor],
+  ];
+  if (hits.kind) parts.push([kindName(x.kind), hits.kind]);
+  if (hits.id) parts.push([`ID ${x.id2110}`, hits.id.map(([a, b]) => [a + 3, b + 3])]);
+  const shown = parts.filter(([t]) => t);
+  if (!shown.length) return null;
+  return (
+    <span className="nw-pick-meta">
+      {shown.map(([t, at], i) => (
+        <span key={i}>
+          {i > 0 && ' · '}
+          <Marked text={t} at={at} />
+        </span>
+      ))}
+    </span>
+  );
 }
 
-function Meta({ x }: { x: PickItem }) {
-  const parts = [x.mac, x.ip].filter(Boolean);
-  if (!parts.length) return null;
-  return <span className="nw-pick-meta">{parts.join(' · ')}</span>;
-}
-
-export function DevicePick({ value, items, onChange, placeholder = '—' }: { value: string; items: PickItem[]; onChange: (id: string) => void; placeholder?: string }) {
+export function DevicePick({ value, items, onChange, empty = '—', autoFocus }: { value: string; items: PickItem[]; onChange: (id: string) => void; empty?: string; autoFocus?: boolean }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const [hover, setHover] = useState(0);
   const [pos, setPos] = useState<{ left: number; top: number; width: number; up: boolean } | null>(null);
-  const btn = useRef<HTMLButtonElement>(null);
+  const field = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  const search = items.length > 7;
-  const list = useMemo(() => items.filter((x) => matches(x, q)), [items, q]);
+  const findable = useMemo(() => items.map((x) => ({ ...x, kind: kindName(x.kind), id2110: x.id2110 })), [items]);
+  const list: Found<PickItem>[] = useMemo(() => search(findable, q).map((f) => ({ ...f, item: items.find((x) => x.id === f.item.id)! })), [findable, items, q]);
   const cur = items.find((x) => x.id === value);
 
   useLayoutEffect(() => {
-    if (!open || !btn.current) return;
-    const r = btn.current.getBoundingClientRect();
-    const width = Math.max(r.width, 380);
+    if (!open || !field.current) return;
+    const r = field.current.getBoundingClientRect();
+    const width = Math.max(r.width, 420);
     const up = r.bottom + 340 > innerHeight && r.top > innerHeight - r.bottom;
     setPos({ left: Math.max(8, Math.min(r.left, innerWidth - width - 8)), top: up ? r.top - 4 : r.bottom + 4, width, up });
   }, [open]);
@@ -48,7 +73,7 @@ export function DevicePick({ value, items, onChange, placeholder = '—' }: { va
   useEffect(() => {
     if (!open) return;
     const out = (e: PointerEvent) => {
-      if (!box.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false);
+      if (!box.current?.contains(e.target as Node) && !field.current?.contains(e.target as Node)) setOpen(false);
     };
     // Échap ferme la liste, pas la fenêtre autour.
     const esc = (e: globalThis.KeyboardEvent) => {
@@ -56,7 +81,6 @@ export function DevicePick({ value, items, onChange, placeholder = '—' }: { va
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
-        btn.current?.focus();
       }
     };
     document.addEventListener('pointerdown', out, true);
@@ -69,7 +93,7 @@ export function DevicePick({ value, items, onChange, placeholder = '—' }: { va
 
   useEffect(() => {
     box.current?.querySelector(`[data-i="${hover}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [hover]);
+  }, [hover, open]);
 
   const show = () => {
     setQ('');
@@ -80,45 +104,48 @@ export function DevicePick({ value, items, onChange, placeholder = '—' }: { va
     if (!x) return;
     onChange(x.id);
     setOpen(false);
-    btn.current?.focus();
   };
   const keys = (e: KeyboardEvent) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
+      if (!open) return show();
       const n = list.length;
       if (n) setHover((h) => (h + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
     } else if (e.key === 'Enter') {
+      // Entrée choisit ; elle n'envoie pas la fenêtre.
+      if (!open) return;
       e.preventDefault();
-      choose(list[hover]);
+      choose(list[hover]?.item);
+    } else if (e.key === 'Home' && open) {
+      setHover(0);
+    } else if (e.key === 'End' && open) {
+      setHover(Math.max(0, list.length - 1));
     }
   };
 
   return (
     <>
-      <button
-        ref={btn}
-        type="button"
-        className={`st-dd-btn ${open ? 'open' : ''}`}
-        onClick={() => (open ? setOpen(false) : show())}
-        onKeyDown={(e) => {
-          if (!open && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) {
-            e.preventDefault();
-            show();
-          } else if (open) keys(e);
-        }}
-      >
-        <span className="st-dd-label">
-          {cur ? (
-            <>
-              {cur.name}
-              <Meta x={cur} />
-            </>
-          ) : (
-            <span className="nw-muted">{placeholder}</span>
-          )}
-        </span>
-        <ChevronDown size={14} />
-      </button>
+      <span className={`nw-find ${open ? 'open' : ''}`}>
+        <Search size={14} className="nw-find-ic" />
+        <input
+          ref={field}
+          role="combobox"
+          aria-expanded={open}
+          aria-autocomplete="list"
+          autoFocus={autoFocus}
+          value={open ? q : (cur?.name ?? '')}
+          placeholder={open ? (cur?.name ?? '') : items.length ? '' : empty}
+          onFocus={() => !open && show()}
+          onClick={() => !open && show()}
+          onChange={(e) => {
+            if (!open) setOpen(true);
+            setQ(e.target.value);
+            setHover(0);
+          }}
+          onKeyDown={keys}
+        />
+        {!open && cur && <Meta x={cur} hits={{}} />}
+      </span>
       {open &&
         pos &&
         createPortal(
@@ -128,20 +155,7 @@ export function DevicePick({ value, items, onChange, placeholder = '—' }: { va
             role="listbox"
             style={{ left: pos.left, width: pos.width, maxWidth: pos.width, ...(pos.up ? { bottom: innerHeight - pos.top } : { top: pos.top }) }}
           >
-            {search && (
-              <input
-                className="nw-pick-q"
-                autoFocus
-                value={q}
-                placeholder={t('Search')}
-                onChange={(e) => {
-                  setQ(e.target.value);
-                  setHover(0);
-                }}
-                onKeyDown={keys}
-              />
-            )}
-            {list.map((x, i) => (
+            {list.map(({ item: x, hits }, i) => (
               <div
                 key={x.id}
                 data-i={i}
@@ -149,14 +163,17 @@ export function DevicePick({ value, items, onChange, placeholder = '—' }: { va
                 aria-selected={x.id === value}
                 className={`st-dd-opt ${x.id === value ? 'on' : ''} ${i === hover ? 'hover' : ''}`}
                 onPointerEnter={() => setHover(i)}
+                onPointerDown={(e) => e.preventDefault()}
                 onClick={() => choose(x)}
               >
                 <span className="st-dd-check">{x.id === value && <Check size={13} />}</span>
-                <span className="st-dd-text">{x.name}</span>
-                <Meta x={x} />
+                <span className="st-dd-text">
+                  <Marked text={x.name} at={hits.name} />
+                </span>
+                <Meta x={x} hits={hits} />
               </div>
             ))}
-            {!list.length && <div className="st-dd-empty">—</div>}
+            {!list.length && <div className="st-dd-empty">{items.length ? '—' : empty}</div>}
           </div>,
           document.body,
         )}
