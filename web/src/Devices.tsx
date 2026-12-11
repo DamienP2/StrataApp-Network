@@ -2,16 +2,17 @@
 // les équipements déclarés à la main, le plan des IP fixes, ses écarts et ses conflits, IP par IP.
 // En tête, les adresses : une sous-colonne par plage. Les colonnes se déplacent (glisser l'en-tête ;
 // les adresses ensemble, les plages entre elles dans le groupe) et se trient (clic) ; l'ordre et
-// le tri sont gardés par personne. Les IP libres d'une plage : son filtre, l'onglet « Libres ».
+// le tri sont gardés par personne. Les IP libres sont des lignes LIBRE, à leur place dans l'ordre
+// des IP (une suite de plus de 4 en un intervalle qu'un clic déplie) ; l'onglet « Libres » ne garde qu'elles.
 import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, Check, Copy, Download, Pin, RefreshCw, RotateCcw } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Copy, Download, Pin, RefreshCw, RotateCcw } from 'lucide-react';
 import { Dropdown, Field, Modal, Segmented, confirmDialog, openContextMenu, t, tc, toast } from '@strata/ui';
 import { api } from './api';
 import { friendly } from './errors';
 import { usePoll } from './poll';
 import { usePref } from './prefs';
-import { firstFree, gapCopy, gapEnd, isFree, type Gap } from './free';
-import { colOrder, ipNum, keptOrder, move, rangeOrder, sortBy, type SortKey } from './sort';
+import { firstFree, foldKey, freeRows, gapCopy, gapEnd, ipStr, isFree, mergeLines, unfold, type FreeRow, type Gap } from './free';
+import { colOrder, ipNum, keptOrder, move, rangeOrder, type SortKey } from './sort';
 import type { AddrView, Cell, Device, Devices as DevicesT, IpRange, Me, Mode, NameSrc } from './types';
 import { BottomTabs, Dot, KINDS, KindIcon, Kpi, ago, clock, download, kindName } from './ui';
 
@@ -238,45 +239,107 @@ function CopyBtn({ text }: { text: string }) {
       className="nw-copy"
       title={t('Copy')}
       aria-label={t('Copy')}
-      onClick={() =>
+      onClick={(e) => {
+        e.stopPropagation();
         void copyText(text).then((ok) => {
           if (!ok) return;
           setDone(true);
           setTimeout(() => setDone(false), 1200);
-        })
-      }
+        });
+      }}
     >
       {done ? <Check size={13} /> : <Copy size={13} />}
     </button>
   );
 }
 
-/** Les IP libres d'une plage, en intervalles ; un clic sur une IP : un équipement à cette IP. */
-function FreeList({ r, onPick }: { r: IpRange; onPick?: (ip: string) => void }) {
-  if (!r.gaps.length) return <div className="nw-card nw-none nw-muted">{t('None')}</div>;
+/** Une ligne LIBRE : une IP (un clic : un équipement à cette IP) ou un intervalle replié (un clic
+ * le déplie), dans la sous-colonne de sa plage, le badge à la place du nom ; copier. */
+function FreeLine({
+  f,
+  order,
+  rcols,
+  onPick,
+  onFold,
+}: {
+  f: FreeRow;
+  order: readonly Col[];
+  rcols: readonly string[];
+  onPick?: (ip: string) => void;
+  /** Déplier (true) ou replier (false). */
+  onFold: (open: boolean) => void;
+}) {
+  const one = f.from === f.to;
+  const g: Gap = [ipStr(f.from), ipStr(f.to)];
   const ip = (v: string, text = v) =>
     onPick ? (
-      <button type="button" className="nw-ipb" onClick={() => onPick(v)}>
+      <button
+        type="button"
+        className="nw-ipb"
+        onClick={(e) => {
+          e.stopPropagation();
+          onPick(v);
+        }}
+      >
         {text}
       </button>
     ) : (
       <span>{text}</span>
     );
   return (
-    <div className="nw-card nw-gaps">
-      {r.gaps.map((g) => (
-        <div key={g[0]} className="nw-gap nw-mono">
-          {ip(g[0])}
-          {g[1] !== g[0] && (
-            <>
-              <span className="nw-muted">–</span>
-              {ip(g[1], gapEnd(g))}
-            </>
-          )}
-          <CopyBtn text={gapCopy(g)} />
-        </div>
-      ))}
-    </div>
+    <tr className={`nw-freer ${one && !onPick ? 'nw-still' : ''}`} onClick={() => (one ? onPick?.(g[0]) : onFold(true))}>
+      <td className="nw-lead">
+        {!one ? (
+          <span className="nw-fold">
+            <ChevronRight size={13} />
+          </span>
+        ) : (
+          f.fold && (
+            <button
+              type="button"
+              className="nw-reset nw-fold"
+              onClick={(e) => {
+                e.stopPropagation();
+                onFold(false);
+              }}
+            >
+              <ChevronDown size={13} />
+            </button>
+          )
+        )}
+      </td>
+      {order.map((c) =>
+        c === 'ip' ? (
+          rcols.map((r) => (
+            <td key={`ip:${r}`} className="nw-ipc">
+              {r === f.range && (
+                <span className="nw-freeip nw-mono">
+                  {one ? (
+                    <span>{g[0]}</span>
+                  ) : (
+                    <>
+                      {ip(g[0])}
+                      <span>–</span>
+                      {ip(g[1], gapEnd(g))}
+                    </>
+                  )}
+                  <CopyBtn text={gapCopy(g)} />
+                </span>
+              )}
+            </td>
+          ))
+        ) : (
+          <td key={c}>
+            {c === 'name' && (
+              <span className="nw-st">
+                <span className="nw-tag nw-free">{tc('tag', 'Free')}</span>
+                {!one && <small className="nw-mono">{f.to - f.from + 1}</small>}
+              </span>
+            )}
+          </td>
+        ),
+      )}
+    </tr>
   );
 }
 
@@ -308,6 +371,8 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
   const [open, setOpen] = useState<Device | 'new' | null>(null);
   // L'IP d'un nouvel équipement, choisie dans les IP libres.
   const [preset, setPreset] = useState('');
+  // Les intervalles d'IP libres dépliés.
+  const [unfolded, setUnfolded] = useState<Set<string>>(new Set());
   const [sel, setSel] = useState<string | null>(focus ?? null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [savedOrder, setOrder] = usePref<Col[] | null>('devices.cols', null);
@@ -347,10 +412,6 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
   useEffect(() => {
     if (data && savedRanges?.some((c) => !base.includes(c))) setRangeOrder(keptOrder(rcols, base));
   }, [data]);
-  // Sans plage choisie (ou la plage partie), pas d'IP libres à montrer.
-  useEffect(() => {
-    if (filter === 'free' && data && !cur) setFilter('');
-  }, [filter, data, cur]);
   // Les équipements retirés quittent la sélection.
   useEffect(() => {
     if (!data || !picked.size) return;
@@ -358,8 +419,21 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
     if ([...picked].some((id) => !ids.has(id))) setPicked(new Set([...picked].filter((id) => ids.has(id))));
   }, [data]);
   const inNet = devices.filter((d) => !net || d.addrs.some((a) => a.range === net));
-  const kept = inNet.filter((d) => keep(d, filter));
-  const rows = sort && validSort ? sortBy(kept, (d) => sortKey(d, sort.col), sort.dir) : kept;
+  // Les IP libres : de la plage choisie, ou de toutes ; dans « Tous » et « Libres » seulement.
+  const freeOf = net ? (cur ? [cur] : []) : ordered;
+  const freeTotal = freeOf.reduce((n, r) => n + r.free, 0);
+  const lines = useMemo(() => {
+    const kept = filter === 'free' ? [] : inNet.filter((d) => keep(d, filter));
+    const free = filter === '' || filter === 'free' ? freeOf.flatMap((r) => freeRows(r.cidr, r.gaps, unfolded)) : [];
+    // Une plage choisie : son ordre d'abord.
+    return mergeLines(kept, free, {
+      ranges: net ? [net, ...rcols.filter((c) => c !== net)] : rcols,
+      ipIn: (d, r) => ipNum(inRange(d, r).map(shown)[0]),
+      key: (d, c) => sortKey(d, c as SortCol),
+      sort: sort && validSort ? sort : null,
+    });
+  }, [data, net, filter, unfolded, rcols, sort, validSort]);
+  const rows = lines.flatMap((l) => (l.dev ? [l.dev] : []));
   const count = (f: Filter) => inNet.filter((d) => keep(d, f)).length;
   const scan = async () => {
     try {
@@ -453,134 +527,143 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
         )}
       </div>
       <div className="nw-scroll">
-        {filter === 'free' && cur ? (
-          <FreeList r={cur} onPick={manage ? newDevice : undefined} />
-        ) : (
-          <>
-            <div className="nw-kpis">
-              <Kpi label={t('Devices')} value={inNet.length} />
-              <Kpi label={t('Online')} value={inNet.filter((d) => d.online).length} unit={`/ ${inNet.length}`} />
-              <Kpi label={t('New')} value={count('new')} />
-              <Kpi label={t('No fixed IP')} value={count('nofix')} />
-              <Kpi label={t('Conflicts')} value={count('conf')} />
-            </div>
-            <div className="nw-card nw-wide">
-              <table className="nw-devs">
-                <thead>
-                  <tr>
-                    <th className="nw-lead" rowSpan={2}>
-                      <span className="nw-st">
-                        {manage && <Tick on={allPicked} part={!allPicked && pickedRows.length > 0} onChange={pickAll} title={t('All')} />}
-                        {custom && (
-                          <button
-                            type="button"
-                            className="nw-reset"
-                            title={t('Default order')}
-                            aria-label={t('Default order')}
-                            onClick={() => {
-                              setOrder(null);
-                              setSort(null);
-                              setRangeOrder(null);
-                            }}
-                          >
-                            <RotateCcw size={11} />
-                          </button>
-                        )}
-                      </span>
-                    </th>
-                    {order.map((c) => {
-                      if (c === 'ip' && !rcols.length) return null;
-                      const group = c === 'ip';
-                      const sorted = !group && sort?.col === c;
+        <>
+          <div className="nw-kpis">
+            <Kpi label={t('Devices')} value={inNet.length} />
+            <Kpi label={t('Online')} value={inNet.filter((d) => d.online).length} unit={`/ ${inNet.length}`} />
+            <Kpi label={t('New')} value={count('new')} />
+            <Kpi label={t('No fixed IP')} value={count('nofix')} />
+            <Kpi label={t('Conflicts')} value={count('conf')} />
+          </div>
+          <div className="nw-card nw-wide">
+            <table className="nw-devs">
+              <thead>
+                <tr>
+                  <th className="nw-lead" rowSpan={2}>
+                    <span className="nw-st">
+                      {manage && rows.length > 0 && <Tick on={allPicked} part={!allPicked && pickedRows.length > 0} onChange={pickAll} title={t('All')} />}
+                      {custom && (
+                        <button
+                          type="button"
+                          className="nw-reset"
+                          title={t('Default order')}
+                          aria-label={t('Default order')}
+                          onClick={() => {
+                            setOrder(null);
+                            setSort(null);
+                            setRangeOrder(null);
+                          }}
+                        >
+                          <RotateCcw size={11} />
+                        </button>
+                      )}
+                    </span>
+                  </th>
+                  {order.map((c) => {
+                    if (c === 'ip' && !rcols.length) return null;
+                    const group = c === 'ip';
+                    const sorted = !group && sort?.col === c;
+                    return (
+                      <th
+                        key={c}
+                        draggable
+                        data-col={c}
+                        colSpan={group ? rcols.length : undefined}
+                        rowSpan={group ? undefined : 2}
+                        className={`nw-th ${group ? 'nw-ipg' : ''} ${sorted ? 'sorted' : ''} ${drag === c ? 'drag' : ''} ${over?.col === c && drag !== c ? (over.after ? 'drop-r' : 'drop-l') : ''}`}
+                        onClick={group ? undefined : () => toggleSort(c)}
+                        onDragStart={(e) => {
+                          setDrag(c);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', c);
+                        }}
+                        onDragOver={(e) => {
+                          if (!drag) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          const o = dropAt(e, c);
+                          if (o.col !== over?.col || o.after !== over?.after) setOver(o);
+                        }}
+                        onDragLeave={() => setOver((o) => (o?.col === c ? null : o))}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (drag) setOrder(move(order, drag, c, dropAt(e, c).after));
+                          setDrag(null);
+                          setOver(null);
+                        }}
+                        onDragEnd={() => {
+                          setDrag(null);
+                          setOver(null);
+                        }}
+                      >
+                        <span className="nw-thl">
+                          {colName(c)}
+                          {sorted && (sort.dir === 1 ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+                        </span>
+                      </th>
+                    );
+                  })}
+                </tr>
+                {order.includes('ip') && rcols.length > 0 && (
+                  <tr className="nw-sub">
+                    {rcols.map((r) => {
+                      const k = `ip:${r}` as SortCol;
                       return (
                         <th
-                          key={c}
+                          key={r}
                           draggable
-                          data-col={c}
-                          colSpan={group ? rcols.length : undefined}
-                          rowSpan={group ? undefined : 2}
-                          className={`nw-th ${group ? 'nw-ipg' : ''} ${sorted ? 'sorted' : ''} ${drag === c ? 'drag' : ''} ${over?.col === c && drag !== c ? (over.after ? 'drop-r' : 'drop-l') : ''}`}
-                          onClick={group ? undefined : () => toggleSort(c)}
+                          data-range={r}
+                          className={`nw-th ${sort?.col === k ? 'sorted' : ''} ${rdrag === r ? 'drag' : ''} ${rover?.r === r && rdrag !== r ? (rover.after ? 'drop-r' : 'drop-l') : ''}`}
+                          onClick={() => toggleSort(k)}
                           onDragStart={(e) => {
-                            setDrag(c);
+                            e.stopPropagation();
+                            setRDrag(r);
                             e.dataTransfer.effectAllowed = 'move';
-                            e.dataTransfer.setData('text/plain', c);
+                            e.dataTransfer.setData('text/plain', r || 'others');
                           }}
                           onDragOver={(e) => {
-                            if (!drag) return;
+                            if (rdrag === null) return;
                             e.preventDefault();
                             e.dataTransfer.dropEffect = 'move';
-                            const o = dropAt(e, c);
-                            if (o.col !== over?.col || o.after !== over?.after) setOver(o);
+                            const after = right(e);
+                            if (rover?.r !== r || rover.after !== after) setROver({ r, after });
                           }}
-                          onDragLeave={() => setOver((o) => (o?.col === c ? null : o))}
+                          onDragLeave={() => setROver((o) => (o?.r === r ? null : o))}
                           onDrop={(e) => {
                             e.preventDefault();
-                            if (drag) setOrder(move(order, drag, c, dropAt(e, c).after));
-                            setDrag(null);
-                            setOver(null);
+                            if (rdrag !== null) setRangeOrder(keptOrder(move(rcols, rdrag, r, right(e)), base));
+                            setRDrag(null);
+                            setROver(null);
                           }}
                           onDragEnd={() => {
-                            setDrag(null);
-                            setOver(null);
+                            setRDrag(null);
+                            setROver(null);
                           }}
                         >
                           <span className="nw-thl">
-                            {colName(c)}
-                            {sorted && (sort.dir === 1 ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+                            {r || t('Others')}
+                            {sort?.col === k && (sort.dir === 1 ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
                           </span>
                         </th>
                       );
                     })}
                   </tr>
-                  {order.includes('ip') && rcols.length > 0 && (
-                    <tr className="nw-sub">
-                      {rcols.map((r) => {
-                        const k = `ip:${r}` as SortCol;
-                        return (
-                          <th
-                            key={r}
-                            draggable
-                            data-range={r}
-                            className={`nw-th ${sort?.col === k ? 'sorted' : ''} ${rdrag === r ? 'drag' : ''} ${rover?.r === r && rdrag !== r ? (rover.after ? 'drop-r' : 'drop-l') : ''}`}
-                            onClick={() => toggleSort(k)}
-                            onDragStart={(e) => {
-                              e.stopPropagation();
-                              setRDrag(r);
-                              e.dataTransfer.effectAllowed = 'move';
-                              e.dataTransfer.setData('text/plain', r || 'others');
-                            }}
-                            onDragOver={(e) => {
-                              if (rdrag === null) return;
-                              e.preventDefault();
-                              e.dataTransfer.dropEffect = 'move';
-                              const after = right(e);
-                              if (rover?.r !== r || rover.after !== after) setROver({ r, after });
-                            }}
-                            onDragLeave={() => setROver((o) => (o?.r === r ? null : o))}
-                            onDrop={(e) => {
-                              e.preventDefault();
-                              if (rdrag !== null) setRangeOrder(keptOrder(move(rcols, rdrag, r, right(e)), base));
-                              setRDrag(null);
-                              setROver(null);
-                            }}
-                            onDragEnd={() => {
-                              setRDrag(null);
-                              setROver(null);
-                            }}
-                          >
-                            <span className="nw-thl">
-                              {r || t('Others')}
-                              {sort?.col === k && (sort.dir === 1 ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
-                            </span>
-                          </th>
-                        );
-                      })}
-                    </tr>
-                  )}
-                </thead>
-                <tbody>
-                  {rows.map((d) => (
+                )}
+              </thead>
+              <tbody>
+                {lines.map(({ dev: d, free: f }) =>
+                  f ? (
+                    <FreeLine
+                      key={`f:${f.range}|${f.from}`}
+                      f={f}
+                      order={order}
+                      rcols={rcols}
+                      onPick={manage ? newDevice : undefined}
+                      onFold={(on) =>
+                        setUnfolded(on ? new Set(unfolded).add(foldKey(f.range, f.from)) : unfold(unfolded, f.range, f.from, f.fold?.end ?? f.to))
+                      }
+                    />
+                  ) : (
                     <tr
                       key={d.id}
                       className={`${d.id === sel ? 'sel' : ''} ${picked.has(d.id) ? 'picked' : ''}`}
@@ -617,12 +700,12 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
                         ),
                       )}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
+                  ),
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
       </div>
       <BottomTabs<Filter>
         value={filter}
@@ -636,7 +719,7 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
           ...(count('dhcp') > 0 || filter === 'dhcp' ? [{ value: 'dhcp' as Filter, label: 'DHCP', count: count('dhcp') }] : []),
           { value: 'conf', label: t('Conflicts'), count: count('conf') },
           { value: 'off', label: t('Offline'), count: count('off') },
-          ...(cur ? [{ value: 'free' as Filter, label: tc('free', 'Free'), count: cur.free }] : []),
+          { value: 'free', label: tc('free', 'Free'), count: freeTotal },
         ]}
       />
       {open && (

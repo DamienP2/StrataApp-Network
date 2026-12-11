@@ -32,16 +32,22 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   IP, en ordre numérique) ; ordre et tri gardés dans le navigateur, par utilisateur, quel que soit
   le nombre de plages (l'ordre des plages par CIDR : une nouvelle à la fin, une disparue oubliée ;
   les filtres et la fenêtre d'un équipement le suivent ; ↺ remet tout par défaut).
-  Filtres : « Tous » puis une plage, avec son nombre d'IP libres. Suppression d'un ou de plusieurs
+  Filtres : « Tous » puis une plage, avec son nombre d'IP libres. Sans tri choisi, le tableau suit
+  les IP, plage après plage (une plage choisie d'abord). Suppression d'un ou de plusieurs
   équipements (avec leurs flux du plan s'ils en ont) ; encore sur le réseau, ils reviennent au
   scan suivant comme nouveaux.
 - **IP libres** : ni vues au scan (un équipement hors ligne, peut-être éteint, garde sa dernière IP
   vue), ni déclarées (fixes ou réservations DHCP) sur un équipement, ni adresse du réseau ou de
   diffusion, ni IP du serveur. Calculées par le serveur en intervalles (d'après les IP prises,
-  pas la taille de la plage : une /16 ou une /8 sans lenteur). Une plage choisie : l'onglet
-  « Libres » les montre en intervalles (`10.0.0.12–29`) ; un clic sur une IP crée un équipement à
-  cette IP, un bouton copie la ligne. Dans la fenêtre d'un équipement, « + IP » et le champ de
-  l'IP déclarée proposent la première IP libre de la plage ; une IP déjà prise est signalée.
+  pas la taille de la plage : une /16 ou une /8 sans lenteur). Dans le tableau, chaque IP libre est
+  une ligne « LIBRE » (texte atténué, IP dans la sous-colonne de sa plage, à sa place dans l'ordre
+  des IP ; triée par une autre colonne, à la fin) ; plus de 4 à la suite tiennent en une ligne
+  d'intervalle (`10.0.0.12–29`, avec leur nombre) qu'un clic déplie, 256 IP à la fois. Lignes
+  LIBRE dans « Tous » (toutes plages ou la plage choisie) ; l'onglet « Libres », toujours là avec
+  leur nombre, ne garde qu'elles ; les autres onglets n'en montrent pas. Un clic sur une IP libre
+  crée un équipement à cette IP, un bouton copie l'IP ou l'intervalle ; pas de case à cocher. Dans
+  la fenêtre d'un équipement, « + IP » et le champ de l'IP déclarée proposent la première IP libre
+  de la plage ; une IP déjà prise est signalée.
 - **Choix d'un équipement** : un champ de recherche (nom, MAC avec ou sans séparateurs, toutes les
   IP, constructeur, type, ID 2110), plusieurs mots, résultats classés (début de champ, puis début
   de mot), partie trouvée surlignée, flèches, Entrée, Échap.
@@ -105,4 +111,4 @@ mêmes commandes NX-OS que de vrais switchs, avec des noms trouvés (LLDP, DNS, 
 des baux DHCP vus par le snooping. `STRATA_NETWORK_DEV=1` : un utilisateur de
 développement sans le Core. Interface : `cd web && npm run dev` (http://localhost:5173) ;
 `npm test` : le tri et l'ordre des colonnes (et des plages), la recherche d'un équipement, les IP
-libres, le plan en lignes.
+libres (intervalles, lignes LIBRE parmi les équipements), le plan en lignes.

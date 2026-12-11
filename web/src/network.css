@@ -110,9 +110,16 @@ body { background: var(--bg); }
 .nw-row-pick { display: grid; grid-template-columns: 1fr 110px; gap: 12px; }
 .nw-ab i { font: 700 10px var(--mono); color: var(--text-3); font-style: normal; }
 
-/* IP libres d'une plage : en intervalles, un clic pour un équipement, copier */
-.nw-gaps { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); width: auto; }
-.nw-gap { display: flex; align-items: center; gap: 2px; padding: 5px 8px 5px 12px; border-top: 1px solid var(--line); margin-top: -1px; font-size: 12.5px; min-width: 0; }
+/* Lignes LIBRE : texte atténué, badge à bordure neutre, un clic pour un équipement, copier */
+.nw-devs tr.nw-freer td { color: var(--text-3); }
+.nw-devs tr.nw-still { cursor: default; }
+.nw-tag.nw-free { color: var(--text-3); background: none; box-shadow: inset 0 0 0 1px var(--line-2); }
+.nw-freeip { display: inline-flex; align-items: center; gap: 1px; }
+.nw-freeip .nw-copy { margin-left: 4px; padding: 2px; }
+.nw-freer .nw-ipb { color: inherit; padding: 0 2px; }
+.nw-freeip > .nw-ipb:first-child { margin-left: -2px; }
+.nw-freer .nw-ipb:hover { color: var(--text); }
+.nw-fold { color: var(--text-3); display: grid; place-items: center; }
 .nw-ipb { font: inherit; color: var(--text); background: none; border: 0; padding: 1px 3px; border-radius: 4px; cursor: pointer; }
 .nw-ipb:hover { background: var(--panel-3); }
 .nw-copy { margin-left: auto; border: 0; background: none; color: var(--text-3); cursor: pointer; padding: 4px; display: grid; place-items: center; border-radius: 4px; }
