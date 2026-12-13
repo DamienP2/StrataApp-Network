@@ -11,6 +11,47 @@ core = ">=0.5.104, <1"
 [run]
 command = "bin/strata-network"
 
+# API, montrée par le Core (Réglages › Network › API). Pas de [control] : Network n'écoute ni OSC
+# ni TCP. Ses chemins passent par le Core avec une session (jeton Bearer du Core).
+[api]
+http = "/api"
+
+[[api.commands]]
+id = "scan"
+group = "Réseau"
+name = "Scanner"
+description = "Relance la découverte des équipements."
+http = "POST /scan"
+response = '{"ok": true}'
+
+[[api.commands]]
+id = "devices"
+group = "État"
+name = "Équipements"
+description = "L'inventaire : équipements, adresses, dernier scan."
+http = "GET /devices"
+
+[[api.commands]]
+id = "switches"
+group = "État"
+name = "Commutateurs"
+description = "Les commutateurs et leur état."
+http = "GET /switches"
+
+[[api.commands]]
+id = "topology"
+group = "État"
+name = "Topologie"
+description = "Les liens entre équipements."
+http = "GET /topology"
+
+[[api.commands]]
+id = "multicast"
+group = "État"
+name = "Multicast"
+description = "Le plan d'adresses multicast et son usage."
+http = "GET /multicast"
+
 [[rights]]
 id = "network.access"
 group = "Network"
