@@ -1,27 +1,25 @@
-//! La convention d'adressage multicast ST 2110 de Strata, et le contrôle d'un plan.
+//! La convention d'adressage multicast ST 2110 de Strata, le plan par flux et son contrôle.
 //!
-//! Adresse `239.{E}{R}.{ID}.{F}`, port = partie ST 2110 × 1000 :
-//! - E : la famille de l'essence (2 vidéo : 2110-20, -22 ; 3 audio : -30, -31 ; 4 données : -40,
-//!   -41, -43) ;
+//! Adresse `{préfixe}.{E}{R}.{ID}.{F}` (par défaut `239.{E}{R}.{ID}.{F}`), un port par norme
+//! (par défaut partie ST 2110 × 1000) :
+//! - E : l'essence (2 vidéo : 2110-20, -22 ; 3 audio : -30, -31 ; 4 données : -40, -41, -43) ;
 //! - R : le réseau (1 : A, 2 : B) ;
 //! - ID : l'équipement émetteur (1 à 254), le même sur A et B ;
-//! - F : le numéro du flux pour cette essence (1 à 254), qui repart à 1 pour chaque essence.
+//! - F : le numéro dans l'essence (1 à 254).
 //!
-//! Au-delà de 254 flux d'une essence, le 3e octet passe à ID + (n − 1) div 254 et le 4e à
-//! (n − 1) mod 254 + 1 : chaque ID ainsi pris est réservé à l'équipement.
+//! Un émetteur a des flux, comme dans le Core : le flux n° n a une vidéo (F = n), Audio 1
+//! (F = 2n − 1), Audio 2 (F = 2n) et l'ANC s'il est activé (2110-40, F = n). Les données 2110-41
+//! et -43 gardent leur port mais restent hors des flux (des essences à part, leur F à elles).
 //!
-//! Les numéros d'une essence peuvent avoir des trous : des flux ajoutés « liés » prennent les
-//! mêmes numéros dans toutes leurs essences, une essence en retard saute les siens.
-use serde::Serialize;
+//! Au-delà de F 254, le 3e octet passe à ID + (F − 1) div 254 et le 4e à (F − 1) mod 254 + 1 :
+//! chaque ID ainsi pris est réservé à l'équipement.
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
 /// Les parties ST 2110 connues, dans l'ordre.
 pub const PARTS: [u8; 7] = [20, 22, 30, 31, 40, 41, 43];
 
-/// Les 2e octets permis : famille × 10 + réseau.
-pub const SECOND: [u8; 6] = [21, 22, 31, 32, 41, 42];
-
-/// La famille (E) d'une partie ST 2110.
+/// La famille (E par défaut) d'une partie ST 2110.
 pub fn family(part: u8) -> Option<u8> {
     match part {
         20 | 22 => Some(2),
@@ -29,11 +27,6 @@ pub fn family(part: u8) -> Option<u8> {
         40 | 41 | 43 => Some(4),
         _ => None,
     }
-}
-
-/// Le port UDP d'une partie (pair : partie × 1000).
-pub fn port(part: u8) -> u16 {
-    part as u16 * 1000
 }
 
 /// La partie par défaut d'une famille (une adresse vue ne dit pas -20 ou -22).
@@ -46,13 +39,157 @@ pub fn default_part(family: u8) -> Option<u8> {
     }
 }
 
-/// Les adresses d'un flux, sur les deux réseaux.
+// ---------- La convention ----------
+
+/// Le chiffre E de chaque essence.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Digits {
+    pub video: u8,
+    pub audio: u8,
+    pub data: u8,
+}
+
+/// Le chiffre R de chaque réseau.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Nets {
+    pub a: u8,
+    pub b: u8,
+}
+
+/// La convention d'adressage : `{prefix}.{E}{R}.{ID}.{F}`, un port par norme, la plage des ID.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct Conv {
+    pub prefix: u8,
+    pub e: Digits,
+    pub r: Nets,
+    pub ports: BTreeMap<u8, u16>,
+    pub ids: [u32; 2],
+}
+
+impl Default for Conv {
+    fn default() -> Conv {
+        Conv {
+            prefix: 239,
+            e: Digits {
+                video: 2,
+                audio: 3,
+                data: 4,
+            },
+            r: Nets { a: 1, b: 2 },
+            ports: PARTS.iter().map(|&p| (p, p as u16 * 1000)).collect(),
+            ids: [1, 254],
+        }
+    }
+}
+
+impl Conv {
+    /// Le chiffre E d'une famille (2, 3, 4).
+    fn digit(&self, family: u8) -> u8 {
+        match family {
+            2 => self.e.video,
+            3 => self.e.audio,
+            _ => self.e.data,
+        }
+    }
+
+    /// Le 2e octet d'une famille sur un réseau (1 : A, 2 : B).
+    pub fn second(&self, family: u8, net: u8) -> u8 {
+        self.digit(family) * 10 + if net == 2 { self.r.b } else { self.r.a }
+    }
+
+    /// Le port UDP d'une partie.
+    pub fn port(&self, part: u8) -> u16 {
+        self.ports
+            .get(&part)
+            .copied()
+            .unwrap_or(part as u16 * 1000)
+    }
+
+    /// Les adresses de l'essence n° `f` (à partir de 1) de la partie `part` de l'équipement `id`.
+    pub fn address(&self, id: u32, part: u8, f: u32) -> Result<FlowAddr, ConvError> {
+        let e = family(part).ok_or(ConvError::Part(part))?;
+        if f == 0 {
+            return Err(ConvError::Flow);
+        }
+        let ok = |x: u32| (self.ids[0].max(1)..=self.ids[1].min(254)).contains(&x);
+        if !ok(id) {
+            return Err(ConvError::Id(id));
+        }
+        let id_eff = id + (f - 1) / 254;
+        if !ok(id_eff) {
+            return Err(ConvError::Id(id_eff));
+        }
+        let (id_eff, f) = (id_eff as u8, ((f - 1) % 254 + 1) as u8);
+        Ok(FlowAddr {
+            a: Ipv4Addr::new(self.prefix, self.second(e, 1), id_eff, f),
+            b: Ipv4Addr::new(self.prefix, self.second(e, 2), id_eff, f),
+            port: self.port(part),
+            id: id_eff,
+            f,
+        })
+    }
+
+    /// Lit une adresse selon la convention.
+    pub fn parse(&self, ip: Ipv4Addr) -> Result<Parsed, Off> {
+        let [a, b, c, d] = ip.octets();
+        if a != self.prefix {
+            return Err(Off::Scope);
+        }
+        let (family, net) = [2, 3, 4]
+            .into_iter()
+            .flat_map(|f| [(f, 1), (f, 2)])
+            .find(|&(f, n)| self.second(f, n) == b)
+            .ok_or(Off::Second)?;
+        if !(1..=254).contains(&c) || !(1..=254).contains(&d) {
+            return Err(Off::Range);
+        }
+        Ok(Parsed {
+            family,
+            net,
+            id: c,
+            f: d,
+        })
+    }
+
+    /// Contrôle un flux : `a`, `b` (facultative : un flux sans réseau B), `port` et sa partie.
+    pub fn check(&self, a: Ipv4Addr, b: Option<Ipv4Addr>, port_no: u16, part: u8) -> Vec<Issue> {
+        let mut v = Vec::new();
+        let pa = self.parse(a);
+        let pb = b.map(|x| self.parse(x));
+        if pa.is_err() || matches!(pb, Some(Err(_))) {
+            v.push(Issue::Convention);
+        }
+        if let Ok(pa) = pa {
+            if pa.net != 1 {
+                v.push(Issue::Network);
+            }
+            if family(part).is_some_and(|e| e != pa.family) {
+                v.push(Issue::Essence);
+            }
+            if let Some(Ok(pb)) = pb {
+                if pb.net != 2 && pa.net == 1 {
+                    v.push(Issue::Network);
+                }
+                if (pb.family, pb.id, pb.f) != (pa.family, pa.id, pa.f) {
+                    v.push(Issue::Pair);
+                }
+            }
+        }
+        if family(part).is_none_or(|_| port_no != self.port(part)) {
+            v.push(Issue::Port);
+        }
+        v
+    }
+}
+
+/// Les adresses d'une essence, sur les deux réseaux.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct FlowAddr {
     pub a: Ipv4Addr,
     pub b: Ipv4Addr,
     pub port: u16,
-    /// Le 3e octet (l'ID de l'équipement, ou un ID réservé au-delà de 254 flux).
+    /// Le 3e octet (l'ID de l'équipement, ou un ID réservé au-delà de F 254).
     pub id: u8,
     /// Le 4e octet.
     pub f: u8,
@@ -62,9 +199,9 @@ pub struct FlowAddr {
 pub enum ConvError {
     /// Une partie ST 2110 inconnue.
     Part(u8),
-    /// Un numéro de flux nul.
+    /// Un numéro nul.
     Flow,
-    /// Le 3e octet sort de 1 à 254 (l'ID donné, ou l'ID pris au-delà de 254 flux).
+    /// Le 3e octet sort de la plage des ID (l'ID donné, ou l'ID pris au-delà de F 254).
     Id(u32),
 }
 
@@ -78,33 +215,9 @@ impl std::fmt::Display for ConvError {
     }
 }
 
-/// Les adresses du flux n° `flow` (à partir de 1) de la partie `part` de l'équipement `id`.
-pub fn address(id: u32, part: u8, flow: u32) -> Result<FlowAddr, ConvError> {
-    let e = family(part).ok_or(ConvError::Part(part))?;
-    if flow == 0 {
-        return Err(ConvError::Flow);
-    }
-    if !(1..=254).contains(&id) {
-        return Err(ConvError::Id(id));
-    }
-    let id_eff = id + (flow - 1) / 254;
-    let f = (flow - 1) % 254 + 1;
-    if !(1..=254).contains(&id_eff) {
-        return Err(ConvError::Id(id_eff));
-    }
-    let (id_eff, f) = (id_eff as u8, f as u8);
-    Ok(FlowAddr {
-        a: Ipv4Addr::new(239, e * 10 + 1, id_eff, f),
-        b: Ipv4Addr::new(239, e * 10 + 2, id_eff, f),
-        port: port(part),
-        id: id_eff,
-        f,
-    })
-}
-
-/// Les ID pris par un équipement d'ID `id` qui a au plus `max_flows` flux dans une essence.
-pub fn reserved(id: u32, max_flows: u32) -> std::ops::RangeInclusive<u32> {
-    id..=id + max_flows.saturating_sub(1) / 254
+/// Les ID pris par un équipement d'ID `id` dont le plus grand F est `max_f`.
+pub fn reserved(id: u32, max_f: u32) -> std::ops::RangeInclusive<u32> {
+    id..=id + max_f.saturating_sub(1) / 254
 }
 
 /// Une adresse lue selon la convention.
@@ -121,32 +234,12 @@ pub struct Parsed {
 /// Pourquoi une adresse n'est pas dans la convention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Off {
-    /// Pas en 239.0.0.0/8.
+    /// Pas sous le préfixe.
     Scope,
-    /// Le 2e octet n'est pas 21, 22, 31, 32, 41 ou 42.
+    /// Le 2e octet n'est pas un {E}{R} de la convention.
     Second,
     /// Le 3e ou le 4e octet hors de 1 à 254.
     Range,
-}
-
-/// Lit une adresse selon la convention.
-pub fn parse(ip: Ipv4Addr) -> Result<Parsed, Off> {
-    let [a, b, c, d] = ip.octets();
-    if a != 239 {
-        return Err(Off::Scope);
-    }
-    if !SECOND.contains(&b) {
-        return Err(Off::Second);
-    }
-    if !(1..=254).contains(&c) || !(1..=254).contains(&d) {
-        return Err(Off::Range);
-    }
-    Ok(Parsed {
-        family: b / 10,
-        net: b % 10,
-        id: c,
-        f: d,
-    })
 }
 
 /// Les défauts d'un flux donné par ses deux adresses et son port (un flux du Core, un flux vu).
@@ -155,58 +248,219 @@ pub fn parse(ip: Ipv4Addr) -> Result<Parsed, Off> {
 pub enum Issue {
     /// Une adresse hors convention.
     Convention,
-    /// A n'est pas sur le réseau 1 ou B pas sur le réseau 2.
+    /// A n'est pas sur le réseau A ou B pas sur le réseau B.
     Network,
     /// A et B diffèrent autrement que par R.
     Pair,
-    /// Le port n'est pas partie × 1000 (ou pas pair).
+    /// Le port n'est pas celui de la norme.
     Port,
     /// L'essence ne correspond pas à la famille de l'adresse.
     Essence,
 }
 
-/// Contrôle un flux : `a`, `b` (facultative : un flux sans réseau B), `port` et sa partie.
-pub fn check(a: Ipv4Addr, b: Option<Ipv4Addr>, port_no: u16, part: u8) -> Vec<Issue> {
-    let mut v = Vec::new();
-    let pa = parse(a);
-    let pb = b.map(parse);
-    if pa.is_err() || matches!(pb, Some(Err(_))) {
-        v.push(Issue::Convention);
-    }
-    if let Ok(pa) = pa {
-        if pa.net != 1 {
-            v.push(Issue::Network);
-        }
-        if family(part).is_some_and(|e| e != pa.family) {
-            v.push(Issue::Essence);
-        }
-        if let Some(Ok(pb)) = pb {
-            if pb.net != 2 && pa.net == 1 {
-                v.push(Issue::Network);
-            }
-            if (pb.family, pb.id, pb.f) != (pa.family, pa.id, pa.f) {
-                v.push(Issue::Pair);
-            }
-        }
-    }
-    if !port_no.is_multiple_of(2) || family(part).is_none_or(|_| port_no != port(part)) {
-        v.push(Issue::Port);
-    }
-    v
+// ---------- Le plan par flux ----------
+
+/// Un flux d'un émetteur : une vidéo, Audio 1, Audio 2 (leur norme ; aucune : absente) et l'ANC.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Flow {
+    pub n: u32,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// 20 ou 22.
+    pub video: Option<u8>,
+    /// Audio 1 et Audio 2 : 30 ou 31.
+    pub audio: [Option<u8>; 2],
+    /// L'ANC (2110-40).
+    pub anc: bool,
 }
 
-/// Une suite de flux d'une même partie ST 2110 chez un émetteur.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+impl Flow {
+    /// Un flux complet : vidéo, deux audios, l'ANC s'il est demandé.
+    pub fn full(n: u32, name: &str, video: u8, audio: u8, anc: bool) -> Flow {
+        Flow {
+            n,
+            name: name.to_string(),
+            video: Some(video),
+            audio: [Some(audio), Some(audio)],
+            anc,
+        }
+    }
+}
+
+/// Une essence de données hors flux (2110-41, -43) : sa partie, son F.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extra {
+    pub part: u8,
+    pub n: u32,
+}
+
+/// La place d'une essence dans son flux.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub enum Slot {
+    Video,
+    Audio1,
+    Audio2,
+    Anc,
+    /// Hors flux (2110-41, -43).
+    Extra,
+}
+
+/// Le F d'une essence du flux n° `n`.
+pub fn f_of(slot: Slot, n: u32) -> u32 {
+    match slot {
+        Slot::Audio1 => 2 * n - 1,
+        Slot::Audio2 => 2 * n,
+        _ => n,
+    }
+}
+
+/// Une essence du plan : son flux (0 : hors flux), sa place, sa partie, son F.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Ess {
+    pub flow: u32,
+    pub slot: Slot,
+    pub part: u8,
+    pub f: u32,
+}
+
+/// Un émetteur du plan : un équipement, son ID, ses flux, ses données hors flux.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Emitter {
+    pub key: String,
+    pub name: String,
+    pub id: u32,
+    pub flows: Vec<Flow>,
+    pub extras: Vec<Extra>,
+}
+
+impl Emitter {
+    /// Ses essences : flux par flux (vidéo, Audio 1, Audio 2, ANC), puis les données hors flux.
+    pub fn essences(&self) -> Vec<Ess> {
+        let mut v = Vec::new();
+        let mut flows: Vec<&Flow> = self.flows.iter().collect();
+        flows.sort_by_key(|f| f.n);
+        for fl in flows {
+            let mut push = |slot, part: Option<u8>| {
+                if let Some(part) = part {
+                    v.push(Ess {
+                        flow: fl.n,
+                        slot,
+                        part,
+                        f: f_of(slot, fl.n),
+                    });
+                }
+            };
+            push(Slot::Video, fl.video);
+            push(Slot::Audio1, fl.audio[0]);
+            push(Slot::Audio2, fl.audio[1]);
+            push(Slot::Anc, fl.anc.then_some(40));
+        }
+        for x in &self.extras {
+            v.push(Ess {
+                flow: 0,
+                slot: Slot::Extra,
+                part: x.part,
+                f: x.n,
+            });
+        }
+        v
+    }
+
+    /// Le plus grand F, toutes essences.
+    pub fn max_f(&self) -> u32 {
+        self.essences().iter().map(|e| e.f).max().unwrap_or(0)
+    }
+
+    /// Le plus grand F d'une famille (0 : aucun).
+    pub fn last(&self, family_of: u8) -> u32 {
+        self.essences()
+            .iter()
+            .filter(|e| family(e.part) == Some(family_of))
+            .map(|e| e.f)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Les ID qu'il prend.
+    pub fn reserved(&self) -> std::ops::RangeInclusive<u32> {
+        reserved(self.id, self.max_f())
+    }
+
+    /// Le nombre de flux (et de données hors flux).
+    pub fn count(&self) -> u32 {
+        (self.flows.len() + self.extras.len()) as u32
+    }
+
+    /// Un n° de flux pris : par un flux, ou (son ANC) par une donnée hors flux.
+    pub fn taken(&self, n: u32) -> bool {
+        self.flows.iter().any(|f| f.n == n) || self.extras.iter().any(|x| x.n == n)
+    }
+
+    /// Les `count` premiers numéros de flux libres (ceux des flux supprimés d'abord).
+    pub fn free_ns(&self, count: u32) -> Vec<u32> {
+        let mut v = Vec::new();
+        let mut n = 1;
+        while (v.len() as u32) < count {
+            if !self.taken(n) {
+                v.push(n);
+            }
+            n += 1;
+        }
+        v
+    }
+}
+
+/// Reprend les suites par partie d'avant 0.5.0 : chaque essence garde son F (donc son adresse).
+/// La vidéo n° n va au flux n, l'audio n° n au flux ⌈n/2⌉ (Audio 1 si n impair), l'ANC n° n au
+/// flux n ; 2110-41 et -43 restent hors flux. Le nom d'une ligne n va au flux n.
+pub fn from_runs(runs: &[Run], names: &BTreeMap<u32, String>) -> (Vec<Flow>, Vec<Extra>) {
+    let mut flows: BTreeMap<u32, Flow> = BTreeMap::new();
+    let mut extras = Vec::new();
+    let mut next: BTreeMap<u8, u32> = BTreeMap::new();
+    for r in runs {
+        let Some(e) = family(r.part) else { continue };
+        let k = next.entry(e).or_insert(0);
+        *k += r.gap;
+        for _ in 0..r.count {
+            *k += 1;
+            let n = *k;
+            let m = match (e, r.part) {
+                (2, _) | (4, 40) => n,
+                (3, _) => n.div_ceil(2),
+                (_, p) => {
+                    extras.push(Extra { part: p, n });
+                    continue;
+                }
+            };
+            let fl = flows.entry(m).or_insert_with(|| Flow {
+                n: m,
+                ..Flow::default()
+            });
+            match e {
+                2 => fl.video = Some(r.part),
+                3 => fl.audio[((n - 1) % 2) as usize] = Some(r.part),
+                _ => fl.anc = true,
+            }
+        }
+    }
+    for (n, f) in flows.iter_mut() {
+        if let Some(x) = names.get(n) {
+            f.name = x.clone();
+        }
+    }
+    (flows.into_values().collect(), extras)
+}
+
+/// Une suite de flux d'une même partie ST 2110 (le plan d'avant 0.5.0, lu pour être repris).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub part: u8,
     pub count: u32,
     /// Les numéros laissés vides dans son essence juste avant elle (un trou).
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default)]
     pub gap: u32,
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
 }
 
 impl Run {
@@ -219,188 +473,11 @@ impl Run {
     }
 }
 
-/// Un émetteur du plan : un équipement, son ID, ses flux. Les flux sont numérotés par essence
-/// (vidéo, audio, données) : 64 flux 2110-30 puis 4 flux 2110-31 sont les flux audio 1 à 68.
-/// Une ligne du plan est un numéro F (ses flux vidéo, audio et données) ; elle peut avoir un nom.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Emitter {
-    pub key: String,
-    pub name: String,
-    pub id: u32,
-    pub runs: Vec<Run>,
-    /// Le nom de chaque ligne (n° F) nommée.
-    pub names: BTreeMap<u32, String>,
-}
-
-/// Un flux du plan : sa partie, son n° dans son essence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct Flow {
-    pub part: u8,
-    pub n: u32,
-}
-
-impl Emitter {
-    /// Ses flux, dans l'ordre des suites.
-    pub fn flows(&self) -> Vec<Flow> {
-        let mut next: BTreeMap<u8, u32> = BTreeMap::new();
-        let mut v = Vec::new();
-        for r in &self.runs {
-            let Some(e) = family(r.part) else { continue };
-            let k = next.entry(e).or_insert(0);
-            *k += r.gap;
-            for _ in 0..r.count {
-                *k += 1;
-                v.push(Flow {
-                    part: r.part,
-                    n: *k,
-                });
-            }
-        }
-        v
-    }
-
-    /// Le dernier n° de chaque essence (trous compris).
-    pub fn per_family(&self) -> BTreeMap<u8, u32> {
-        last_per_family(&self.runs)
-    }
-
-    /// Le dernier n° d'une essence (0 : aucun flux).
-    pub fn last(&self, family_of: u8) -> u32 {
-        self.per_family().get(&family_of).copied().unwrap_or(0)
-    }
-
-    /// Les ID qu'il prend.
-    pub fn reserved(&self) -> std::ops::RangeInclusive<u32> {
-        reserved(
-            self.id,
-            self.per_family().values().copied().max().unwrap_or(0),
-        )
-    }
-
-    /// Le premier n° de flux ajoutés à ces parties : le même pour toutes, après le dernier flux de
-    /// chacune (liés) ; une seule partie : à la suite de son essence.
-    pub fn first_free(&self, parts: &[u8]) -> u32 {
-        parts
-            .iter()
-            .filter_map(|p| family(*p))
-            .map(|e| self.last(e))
-            .max()
-            .unwrap_or(0)
-            + 1
-    }
-
-    /// Le nombre de flux.
-    pub fn count(&self) -> u32 {
-        self.runs.iter().map(|r| r.count).sum()
-    }
-
-    /// Le n° du prochain flux d'une partie (dans son essence).
-    pub fn next(&self, part: u8) -> u32 {
-        family(part).map_or(1, |e| self.per_family().get(&e).copied().unwrap_or(0) + 1)
-    }
-}
-
-/// Le dernier n° de chaque essence (trous compris).
-pub fn last_per_family(runs: &[Run]) -> BTreeMap<u8, u32> {
-    let mut m = BTreeMap::new();
-    for r in runs {
-        if let Some(e) = family(r.part) {
-            *m.entry(e).or_insert(0) += r.gap + r.count;
-        }
-    }
-    m
-}
-
-/// Ajoute `count` flux d'une partie à des suites : la dernière suite de son essence grandit si
-/// elle est de la même partie, sinon une nouvelle suite.
-pub fn add(runs: &mut Vec<Run>, part: u8, count: u32) {
-    let e = family(part);
-    match runs.iter_mut().rev().find(|r| family(r.part) == e) {
-        Some(r) if r.part == part => r.count += count,
-        _ => runs.push(Run::new(part, count)),
-    }
-}
-
-/// Ajoute `count` flux d'une partie à partir du n° `from` : les numéros d'avant encore libres
-/// dans son essence restent vides (un trou) ; `from` déjà pris : à la suite.
-pub fn add_at(runs: &mut Vec<Run>, part: u8, from: u32, count: u32) {
-    let Some(e) = family(part) else { return };
-    let last = last_per_family(runs).get(&e).copied().unwrap_or(0);
-    let gap = from.saturating_sub(last + 1);
-    if gap == 0 {
-        add(runs, part, count);
-    } else {
-        runs.push(Run { part, count, gap });
-    }
-}
-
-/// Des suites remises d'aplomb : une suite vide passe son trou à la suivante de son essence (les
-/// numéros des suivants ne bougent pas), puis disparaît.
-fn tidy(runs: &mut Vec<Run>) {
-    let mut carry: BTreeMap<u8, u32> = BTreeMap::new();
-    for r in runs.iter_mut() {
-        let Some(e) = family(r.part) else { continue };
-        let c = carry.remove(&e).unwrap_or(0);
-        if r.count == 0 {
-            carry.insert(e, c + r.gap);
-            r.gap = 0;
-        } else {
-            r.gap += c;
-        }
-    }
-    runs.retain(|r| r.count > 0);
-}
-
-/// Les lignes (n° F) nommées qui n'ont plus de flux perdent leur nom.
-pub fn prune_names(names: &mut BTreeMap<u32, String>, runs: &[Run]) {
-    let e = Emitter {
-        runs: runs.to_vec(),
-        ..Emitter::default()
-    };
-    let used: std::collections::BTreeSet<u32> = e.flows().iter().map(|f| f.n).collect();
-    names.retain(|n, _| used.contains(n));
-}
-
-/// Les suites avec ce nombre de flux pour chaque partie donnée (les autres ne changent pas) :
-/// en plus, ajoutés au bout ; en moins, retirés des dernières suites de la partie.
-pub fn set_counts(runs: &[Run], counts: &BTreeMap<u8, u32>) -> Vec<Run> {
-    let mut out = runs.to_vec();
-    for (&part, &want) in counts {
-        let have: u32 = out.iter().filter(|r| r.part == part).map(|r| r.count).sum();
-        if want > have {
-            add(&mut out, part, want - have);
-        } else {
-            let mut cut = have - want;
-            for r in out.iter_mut().rev().filter(|r| r.part == part) {
-                let k = cut.min(r.count);
-                r.count -= k;
-                cut -= k;
-            }
-        }
-    }
-    tidy(&mut out);
-    out
-}
-
-/// Retire les flux d'une essence à partir du n° `from` (compris).
-pub fn cut(runs: &mut Vec<Run>, family_of: u8, from: u32) {
-    let mut last = 0;
-    for r in runs.iter_mut() {
-        if family(r.part) != Some(family_of) {
-            continue;
-        }
-        let start = last + r.gap + 1;
-        last += r.gap + r.count;
-        r.count = from.saturating_sub(start).min(r.count);
-    }
-    runs.retain(|r| r.count > 0);
-}
-
 /// Un défaut du plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Problem {
-    /// Une adresse donnée à deux flux.
+    /// Une adresse donnée à deux essences.
     Duplicate {
         addr: Ipv4Addr,
         a: String,
@@ -408,7 +485,7 @@ pub enum Problem {
     },
     /// Deux émetteurs dont les ID se recouvrent.
     Overlap { id: u32, a: String, b: String },
-    /// Un flux dont l'adresse sort de la convention (ID au-delà de 254).
+    /// Une essence dont l'adresse sort de la convention (ID hors de la plage).
     Range {
         key: String,
         part: u8,
@@ -418,7 +495,7 @@ pub enum Problem {
 }
 
 /// Contrôle un plan : chaque adresse calculée, les doublons, les ID qui se recouvrent.
-pub fn validate(emitters: &[Emitter]) -> Vec<Problem> {
+pub fn validate(c: &Conv, emitters: &[Emitter]) -> Vec<Problem> {
     let mut out = Vec::new();
     let mut owner: BTreeMap<u32, &str> = BTreeMap::new();
     for e in emitters {
@@ -437,10 +514,10 @@ pub fn validate(emitters: &[Emitter]) -> Vec<Problem> {
     }
     let mut seen: BTreeMap<Ipv4Addr, &str> = BTreeMap::new();
     for e in emitters {
-        for fl in e.flows() {
-            match address(e.id, fl.part, fl.n) {
-                Ok(x) => {
-                    for addr in [x.a, x.b] {
+        for x in e.essences() {
+            match c.address(e.id, x.part, x.f) {
+                Ok(a) => {
+                    for addr in [a.a, a.b] {
                         match seen.get(&addr) {
                             Some(o) => out.push(Problem::Duplicate {
                                 addr,
@@ -456,8 +533,8 @@ pub fn validate(emitters: &[Emitter]) -> Vec<Problem> {
                 Err(ConvError::Id(id)) => {
                     out.push(Problem::Range {
                         key: e.key.clone(),
-                        part: fl.part,
-                        flow: fl.n,
+                        part: x.part,
+                        flow: x.f,
                         id,
                     });
                     break;
@@ -469,20 +546,20 @@ pub fn validate(emitters: &[Emitter]) -> Vec<Problem> {
     out
 }
 
-/// Le flux du plan qui porte cette adresse (A ou B) : l'émetteur et le flux.
-pub fn find(emitters: &[Emitter], ip: Ipv4Addr) -> Option<(&Emitter, Flow)> {
-    let p = parse(ip).ok()?;
+/// L'essence du plan qui porte cette adresse (A ou B) : l'émetteur et l'essence.
+pub fn find<'a>(c: &Conv, emitters: &'a [Emitter], ip: Ipv4Addr) -> Option<(&'a Emitter, Ess)> {
+    let p = c.parse(ip).ok()?;
     for e in emitters {
         if !e.reserved().contains(&(p.id as u32)) {
             continue;
         }
-        let n = (p.id as u32 - e.id) * 254 + p.f as u32;
-        if let Some(fl) = e
-            .flows()
+        let f = (p.id as u32 - e.id) * 254 + p.f as u32;
+        if let Some(x) = e
+            .essences()
             .into_iter()
-            .find(|f| family(f.part) == Some(p.family) && f.n == n)
+            .find(|x| family(x.part) == Some(p.family) && x.f == f)
         {
-            return Some((e, fl));
+            return Some((e, x));
         }
     }
     None
@@ -496,70 +573,78 @@ mod tests {
         s.parse().unwrap()
     }
 
+    fn conv() -> Conv {
+        Conv::default()
+    }
+
     #[test]
     fn examples() {
-        let x = address(23, 20, 1).unwrap();
+        let c = conv();
+        let x = c.address(23, 20, 1).unwrap();
         assert_eq!(
             (x.a, x.b, x.port),
             (ip("239.21.23.1"), ip("239.22.23.1"), 20000)
         );
-        let x = address(23, 30, 2).unwrap();
+        let x = c.address(23, 30, 2).unwrap();
         assert_eq!(
             (x.a, x.b, x.port),
             (ip("239.31.23.2"), ip("239.32.23.2"), 30000)
         );
-        let x = address(23, 40, 1).unwrap();
-        assert_eq!(
-            (x.a, x.b, x.port),
-            (ip("239.41.23.1"), ip("239.42.23.1"), 40000)
-        );
-        let x = address(30, 30, 300).unwrap();
-        assert_eq!(
-            (x.a, x.b, x.port),
-            (ip("239.31.31.46"), ip("239.32.31.46"), 30000)
-        );
-        assert_eq!(x.id, 31);
-    }
-
-    #[test]
-    fn ports() {
-        let p: Vec<u16> = PARTS.iter().map(|&p| port(p)).collect();
+        let x = c.address(30, 30, 300).unwrap();
+        assert_eq!((x.a, x.id), (ip("239.31.31.46"), 31));
+        let p: Vec<u16> = PARTS.iter().map(|&p| c.port(p)).collect();
         assert_eq!(p, [20000, 22000, 30000, 31000, 40000, 41000, 43000]);
-        assert_eq!(address(5, 22, 1).unwrap().a, ip("239.21.5.1"));
-        assert_eq!(address(5, 31, 1).unwrap().port, 31000);
-        assert_eq!(address(5, 43, 3).unwrap().b, ip("239.42.5.3"));
     }
 
     #[test]
-    fn beyond_254_flows() {
-        assert_eq!(address(30, 30, 254).unwrap().a, ip("239.31.30.254"));
-        assert_eq!(address(30, 30, 255).unwrap().a, ip("239.31.31.1"));
-        assert_eq!(address(30, 30, 508).unwrap().a, ip("239.31.31.254"));
-        assert_eq!(address(30, 30, 509).unwrap().a, ip("239.31.32.1"));
+    fn beyond_254() {
+        let c = conv();
+        assert_eq!(c.address(30, 30, 254).unwrap().a, ip("239.31.30.254"));
+        assert_eq!(c.address(30, 30, 255).unwrap().a, ip("239.31.31.1"));
+        assert_eq!(c.address(30, 30, 509).unwrap().a, ip("239.31.32.1"));
         assert_eq!(reserved(30, 300), 30..=31);
-        assert_eq!(reserved(30, 254), 30..=30);
         assert_eq!(reserved(30, 0), 30..=30);
-        // L'ID pris au-delà de 254 sort de la plage : refusé.
-        assert_eq!(address(254, 30, 255), Err(ConvError::Id(255)));
-        assert_eq!(address(0, 30, 1), Err(ConvError::Id(0)));
-        assert_eq!(address(255, 30, 1), Err(ConvError::Id(255)));
-        assert_eq!(address(1, 21, 1), Err(ConvError::Part(21)));
-        assert_eq!(address(1, 20, 0), Err(ConvError::Flow));
+        assert_eq!(c.address(254, 30, 255), Err(ConvError::Id(255)));
+        assert_eq!(c.address(0, 30, 1), Err(ConvError::Id(0)));
+        assert_eq!(c.address(1, 21, 1), Err(ConvError::Part(21)));
+        assert_eq!(c.address(1, 20, 0), Err(ConvError::Flow));
     }
 
     #[test]
-    fn parsing() {
+    fn another_convention() {
+        let c = Conv {
+            prefix: 238,
+            e: Digits {
+                video: 5,
+                audio: 6,
+                data: 7,
+            },
+            r: Nets { a: 3, b: 4 },
+            ports: [(20, 5004)].into_iter().collect(),
+            ids: [10, 20],
+        };
+        let x = c.address(12, 20, 1).unwrap();
+        assert_eq!((x.a, x.b, x.port), (ip("238.53.12.1"), ip("238.54.12.1"), 5004));
+        assert_eq!(c.port(30), 30000);
+        assert_eq!(c.address(21, 20, 1), Err(ConvError::Id(21)));
         assert_eq!(
-            parse(ip("239.31.23.2")),
+            c.parse(ip("238.64.12.3")),
             Ok(Parsed {
                 family: 3,
-                net: 1,
-                id: 23,
-                f: 2
+                net: 2,
+                id: 12,
+                f: 3
             })
         );
+        assert_eq!(c.parse(ip("239.21.12.3")), Err(Off::Scope));
+        assert_eq!(c.parse(ip("238.21.12.3")), Err(Off::Second));
+    }
+
+    #[test]
+    fn parsing_and_checks() {
+        let c = conv();
         assert_eq!(
-            parse(ip("239.42.7.254")),
+            c.parse(ip("239.42.7.254")),
             Ok(Parsed {
                 family: 4,
                 net: 2,
@@ -567,272 +652,197 @@ mod tests {
                 f: 254
             })
         );
-        assert_eq!(parse(ip("239.10.2.1")), Err(Off::Second));
-        assert_eq!(parse(ip("239.23.2.1")), Err(Off::Second));
-        assert_eq!(parse(ip("239.21.0.1")), Err(Off::Range));
-        assert_eq!(parse(ip("239.21.1.255")), Err(Off::Range));
-        assert_eq!(parse(ip("239.21.255.1")), Err(Off::Range));
-        assert_eq!(parse(ip("232.21.1.1")), Err(Off::Scope));
-    }
-
-    #[test]
-    fn checks() {
-        assert!(check(ip("239.21.23.1"), Some(ip("239.22.23.1")), 20000, 20).is_empty());
-        assert!(check(ip("239.21.23.1"), None, 22000, 22).is_empty());
+        assert_eq!(c.parse(ip("239.10.2.1")), Err(Off::Second));
+        assert_eq!(c.parse(ip("239.21.0.1")), Err(Off::Range));
+        assert_eq!(c.parse(ip("232.21.1.1")), Err(Off::Scope));
+        assert!(c
+            .check(ip("239.21.23.1"), Some(ip("239.22.23.1")), 20000, 20)
+            .is_empty());
         assert_eq!(
-            check(ip("239.10.2.1"), Some(ip("239.11.2.1")), 5004, 22),
+            c.check(ip("239.10.2.1"), Some(ip("239.11.2.1")), 5004, 22),
             vec![Issue::Convention, Issue::Port]
         );
         assert_eq!(
-            check(ip("239.21.23.1"), Some(ip("239.22.23.2")), 20000, 20),
+            c.check(ip("239.21.23.1"), Some(ip("239.22.23.2")), 20000, 20),
             vec![Issue::Pair]
         );
         assert_eq!(
-            check(ip("239.21.23.1"), Some(ip("239.32.23.1")), 20000, 20),
-            vec![Issue::Pair]
-        );
-        assert_eq!(
-            check(ip("239.22.23.1"), Some(ip("239.21.23.1")), 20000, 20),
+            c.check(ip("239.22.23.1"), Some(ip("239.21.23.1")), 20000, 20),
             vec![Issue::Network]
         );
         assert_eq!(
-            check(ip("239.31.23.1"), Some(ip("239.32.23.1")), 20000, 20),
+            c.check(ip("239.31.23.1"), Some(ip("239.32.23.1")), 20000, 20),
             vec![Issue::Essence]
         );
         assert_eq!(
-            check(ip("239.31.23.1"), Some(ip("239.32.23.1")), 30001, 30),
+            c.check(ip("239.31.23.1"), Some(ip("239.32.23.1")), 30001, 30),
             vec![Issue::Port]
         );
     }
 
-    fn em(key: &str, id: u32, runs: &[(u8, u32)]) -> Emitter {
+    fn em(key: &str, id: u32, flows: Vec<Flow>) -> Emitter {
         Emitter {
             key: key.into(),
             name: key.into(),
             id,
-            runs: runs
-                .iter()
-                .map(|&(part, count)| Run::new(part, count))
-                .collect(),
-            ..Emitter::default()
+            flows,
+            extras: vec![],
         }
     }
 
     #[test]
-    fn plan() {
-        let ok = vec![
-            em("cam1", 23, &[(20, 1), (30, 2), (40, 1)]),
-            em("mix", 30, &[(20, 6), (30, 300), (40, 2)]),
-            em("son", 40, &[(30, 64), (31, 4)]),
-        ];
-        assert!(validate(&ok).is_empty());
-        assert_eq!(ok[1].reserved(), 30..=31);
-        assert_eq!(ok[1].count(), 308);
-        // 2110-30 puis 2110-31 : une seule numérotation audio, pas de doublon.
-        let son = &ok[2];
-        let f = son.flows();
-        assert_eq!(
-            (f[63], f[64]),
-            (Flow { part: 30, n: 64 }, Flow { part: 31, n: 65 })
+    fn a_flow_and_its_essences() {
+        let c = conv();
+        let e = em(
+            "mix",
+            30,
+            vec![
+                Flow::full(1, "PGM", 20, 30, true),
+                Flow::full(2, "PVW", 22, 31, false),
+            ],
         );
-        assert_eq!(address(40, 31, 65).unwrap().a, ip("239.31.40.65"));
-        assert_eq!(son.next(31), 69);
-        assert_eq!(son.next(20), 1);
-        // L'ID 31 est réservé au mélangeur (300 flux audio) : un autre équipement en 31, refusé.
-        let p = validate(&[em("mix", 30, &[(30, 300)]), em("cam", 31, &[(20, 1)])]);
+        let addrs: Vec<(Slot, Ipv4Addr, u16)> = e
+            .essences()
+            .iter()
+            .map(|x| {
+                let a = c.address(e.id, x.part, x.f).unwrap();
+                (x.slot, a.a, a.port)
+            })
+            .collect();
         assert_eq!(
-            p,
-            vec![Problem::Overlap {
+            addrs,
+            vec![
+                (Slot::Video, ip("239.21.30.1"), 20000),
+                (Slot::Audio1, ip("239.31.30.1"), 30000),
+                (Slot::Audio2, ip("239.31.30.2"), 30000),
+                (Slot::Anc, ip("239.41.30.1"), 40000),
+                (Slot::Video, ip("239.21.30.2"), 22000),
+                (Slot::Audio1, ip("239.31.30.3"), 31000),
+                (Slot::Audio2, ip("239.31.30.4"), 31000),
+            ]
+        );
+        assert!(validate(&c, std::slice::from_ref(&e)).is_empty());
+        let (_, x) = find(&c, std::slice::from_ref(&e), ip("239.32.30.4")).unwrap();
+        assert_eq!((x.flow, x.slot), (2, Slot::Audio2));
+        assert!(find(&c, std::slice::from_ref(&e), ip("239.41.30.2")).is_none());
+        // 127 flux : Audio 2 du flux 127 est F 254 ; le flux 128 prend l'ID suivant.
+        let big = em("big", 30, (1..=128).map(|n| Flow::full(n, "", 20, 30, false)).collect());
+        assert_eq!(big.reserved(), 30..=31);
+        assert_eq!(c.address(30, 30, f_of(Slot::Audio1, 128)).unwrap().a, ip("239.31.31.1"));
+    }
+
+    #[test]
+    fn free_numbers() {
+        let mut e = em(
+            "x",
+            1,
+            vec![Flow::full(1, "", 20, 30, false), Flow::full(3, "", 20, 30, false)],
+        );
+        assert_eq!(e.free_ns(3), [2, 4, 5]);
+        // Une donnée hors flux en F 4 : le flux 4 garderait l'ANC en F 4, il est sauté.
+        e.extras.push(Extra { part: 41, n: 4 });
+        assert_eq!(e.free_ns(2), [2, 5]);
+        assert_eq!(e.count(), 3);
+    }
+
+    #[test]
+    fn overlaps_and_duplicates() {
+        let c = conv();
+        let mix = em("mix", 30, (1..=150).map(|n| Flow::full(n, "", 20, 30, false)).collect());
+        let p = validate(&c, &[mix, em("cam", 31, vec![Flow::full(1, "", 20, 30, false)])]);
+        assert_eq!(
+            p[0],
+            Problem::Overlap {
                 id: 31,
                 a: "mix".into(),
                 b: "cam".into()
-            }]
+            }
         );
-        // Deux équipements au même ID : leurs adresses se doublent.
-        let p = validate(&[em("a", 7, &[(20, 1)]), em("b", 7, &[(20, 1)])]);
+        // Les audios 255 et 256 du mélangeur sont ceux de CAM.
+        assert!(p.contains(&Problem::Duplicate {
+            addr: ip("239.31.31.1"),
+            a: "mix".into(),
+            b: "cam".into()
+        }));
+        let one = || vec![Flow::full(1, "", 20, 30, false)];
+        let p = validate(&c, &[em("a", 7, one()), em("b", 7, one())]);
         assert!(p.contains(&Problem::Duplicate {
             addr: ip("239.21.7.1"),
             a: "a".into(),
             b: "b".into()
         }));
-        assert!(p.contains(&Problem::Overlap {
-            id: 7,
-            a: "a".into(),
-            b: "b".into()
-        }));
-        let p = validate(&[em("x", 254, &[(30, 255)])]);
-        assert!(p.contains(&Problem::Range {
-            key: "x".into(),
-            part: 30,
-            flow: 255,
-            id: 255
-        }));
+    }
+
+    /// Les adresses d'un plan d'avant (suites par partie) et du même plan repris par flux.
+    fn old_addrs(c: &Conv, id: u32, runs: &[Run]) -> Vec<(u8, Ipv4Addr)> {
+        let mut next: BTreeMap<u8, u32> = BTreeMap::new();
+        let mut v = Vec::new();
+        for r in runs {
+            let k = next.entry(family(r.part).unwrap()).or_insert(0);
+            *k += r.gap;
+            for _ in 0..r.count {
+                *k += 1;
+                v.push((r.part, c.address(id, r.part, *k).unwrap().a));
+            }
+        }
+        v.sort();
+        v
     }
 
     #[test]
-    fn runs() {
-        let mut r = vec![];
-        add(&mut r, 30, 64);
-        add(&mut r, 20, 2);
-        add(&mut r, 31, 4);
-        add(&mut r, 31, 1);
-        add(&mut r, 30, 2);
-        assert_eq!(
-            r,
-            vec![
-                Run::new(30, 64),
-                Run::new(20, 2),
-                Run::new(31, 5),
-                Run::new(30, 2)
-            ]
-        );
-        cut(&mut r, 3, 66);
-        assert_eq!(r, vec![Run::new(30, 64), Run::new(20, 2), Run::new(31, 1)]);
-        cut(&mut r, 3, 1);
-        assert_eq!(r, vec![Run::new(20, 2)]);
-    }
-
-    #[test]
-    fn finding() {
-        let plan = vec![
-            em("cam1", 23, &[(20, 1), (30, 2)]),
-            em("mix", 30, &[(30, 300)]),
-            em("son", 40, &[(30, 2), (31, 2)]),
-        ];
-        let (e, fl) = find(&plan, ip("239.32.23.2")).unwrap();
-        assert_eq!((e.key.as_str(), fl), ("cam1", Flow { part: 30, n: 2 }));
-        let (e, fl) = find(&plan, ip("239.31.31.46")).unwrap();
-        assert_eq!((e.key.as_str(), fl), ("mix", Flow { part: 30, n: 300 }));
-        let (_, fl) = find(&plan, ip("239.31.40.4")).unwrap();
-        assert_eq!(fl, Flow { part: 31, n: 4 });
-        assert!(find(&plan, ip("239.31.23.3")).is_none());
-        assert!(find(&plan, ip("239.41.23.1")).is_none());
-        assert!(find(&plan, ip("239.10.2.1")).is_none());
-    }
-
-    #[test]
-    fn counts_per_part() {
-        let runs = vec![Run::new(30, 64), Run::new(31, 4), Run::new(30, 2)];
-        let c = |v: &[(u8, u32)]| v.iter().copied().collect::<BTreeMap<u8, u32>>();
-        // En moins : les dernières suites d'abord ; en plus : au bout ; les autres parties restent.
-        assert_eq!(
-            set_counts(&runs, &c(&[(30, 60)])),
-            vec![Run::new(30, 60), Run::new(31, 4)]
-        );
-        assert_eq!(
-            set_counts(&runs, &c(&[(31, 0), (20, 2)])),
-            vec![Run::new(30, 64), Run::new(30, 2), Run::new(20, 2)]
-        );
-        assert_eq!(set_counts(&runs, &c(&[(30, 66), (31, 4)])), runs);
-    }
-
-    #[test]
-    fn holes() {
-        // Vidéo 1, audio 1 à 3 ; puis vidéo et audio liés à partir de 4 : la vidéo saute 2 et 3.
-        let mut r = vec![Run::new(20, 1), Run::new(30, 3)];
-        let mut e = em("cam", 23, &[]);
-        e.runs = r.clone();
-        assert_eq!(e.first_free(&[20, 30]), 4);
-        assert_eq!(e.first_free(&[20]), 2);
-        assert_eq!(e.first_free(&[40]), 1);
-        add_at(&mut r, 20, 4, 2);
-        add_at(&mut r, 30, 4, 2);
-        assert_eq!(
-            r,
+    fn old_plans_keep_their_addresses() {
+        let c = conv();
+        let cases: Vec<Vec<Run>> = vec![
+            vec![Run::new(20, 1), Run::new(30, 2), Run::new(40, 1)],
+            vec![Run::new(20, 6), Run::new(30, 300), Run::new(40, 2)],
+            vec![Run::new(30, 64), Run::new(31, 4)],
+            vec![Run::new(22, 1), Run::new(30, 1)],
+            vec![Run::new(20, 4), Run::new(30, 8), Run::new(40, 2), Run::new(43, 1)],
             vec![
                 Run::new(20, 1),
                 Run::new(30, 5),
                 Run {
                     part: 20,
                     count: 2,
-                    gap: 2
-                }
-            ]
-        );
-        e.runs = r.clone();
-        let v: Vec<u32> = e
-            .flows()
-            .iter()
-            .filter(|f| f.part == 20)
-            .map(|f| f.n)
-            .collect();
-        assert_eq!(v, [1, 4, 5]);
-        assert_eq!((e.count(), e.last(2), e.next(20), e.next(30)), (8, 5, 6, 6));
-        assert!(validate(std::slice::from_ref(&e)).is_empty());
-        assert_eq!(
-            find(&[e.clone()], ip("239.21.23.4")).unwrap().1,
-            Flow { part: 20, n: 4 }
-        );
-        assert!(find(&[e.clone()], ip("239.21.23.2")).is_none());
-        // Les trous comptent pour les ID réservés : 250 audio puis la vidéo liée au-delà.
-        let mut big = vec![Run::new(30, 250), Run::new(20, 1)];
-        add_at(&mut big, 20, 251, 10);
-        let b = Emitter {
-            id: 23,
-            runs: big.clone(),
-            ..Emitter::default()
-        };
-        assert_eq!(b.reserved(), 23..=24);
-        assert_eq!(address(23, 20, 260).unwrap().a, ip("239.21.24.6"));
-        // Moins de flux : les flux retirés libèrent leurs numéros (comme avant), les trous restent :
-        // une suite vide passe son trou à la suivante de son essence.
-        let mut r3 = vec![Run::new(20, 1)];
-        add_at(&mut r3, 20, 4, 1);
-        add(&mut r3, 22, 1);
-        assert_eq!(
-            r3,
-            vec![
-                Run::new(20, 1),
-                Run {
-                    part: 20,
-                    count: 1,
-                    gap: 2
+                    gap: 2,
                 },
-                Run::new(22, 1)
-            ]
-        );
-        let less = set_counts(&r3, &[(20, 0)].into_iter().collect());
+            ],
+        ];
+        for runs in cases {
+            let names: BTreeMap<u32, String> = [(1, "PGM".to_string())].into_iter().collect();
+            let (flows, extras) = from_runs(&runs, &names);
+            let e = Emitter {
+                id: 30,
+                flows,
+                extras,
+                ..Emitter::default()
+            };
+            let mut now: Vec<(u8, Ipv4Addr)> = e
+                .essences()
+                .iter()
+                .map(|x| (x.part, c.address(30, x.part, x.f).unwrap().a))
+                .collect();
+            now.sort();
+            assert_eq!(now, old_addrs(&c, 30, &runs), "{runs:?}");
+            assert_eq!(e.flows[0].name, "PGM");
+        }
+        // L'audio seul : des flux sans vidéo ; un audio impair : Audio 1 seul.
+        let (f, x) = from_runs(&[Run::new(30, 3), Run::new(43, 1)], &BTreeMap::new());
         assert_eq!(
-            less,
-            vec![Run {
-                part: 22,
-                count: 1,
-                gap: 2
-            }]
-        );
-        let x = Emitter {
-            runs: less,
-            ..Emitter::default()
-        };
-        assert_eq!(x.flows(), vec![Flow { part: 22, n: 3 }]);
-        // Retirer à partir d'un n° : les suites d'après (et leur trou) partent.
-        let mut c = r.clone();
-        cut(&mut c, 2, 5);
-        assert_eq!(
-            c,
+            f,
             vec![
-                Run::new(20, 1),
-                Run::new(30, 5),
-                Run {
-                    part: 20,
-                    count: 1,
-                    gap: 2
+                Flow {
+                    n: 1,
+                    audio: [Some(30), Some(30)],
+                    ..Flow::default()
+                },
+                Flow {
+                    n: 2,
+                    audio: [Some(30), None],
+                    ..Flow::default()
                 }
             ]
         );
-        cut(&mut c, 2, 2);
-        assert_eq!(c, vec![Run::new(20, 1), Run::new(30, 5)]);
-        // Les noms des lignes sans flux partent.
-        let mut names: BTreeMap<u32, String> =
-            [(1, "a".to_string()), (5, "b".into()), (9, "c".into())]
-                .into_iter()
-                .collect();
-        prune_names(&mut names, &c);
-        assert_eq!(names.keys().copied().collect::<Vec<_>>(), [1, 5]);
-        // Un trou s'écrit, une suite sans trou s'écrit comme avant.
-        assert_eq!(
-            serde_json::to_string(&r).unwrap(),
-            r#"[{"part":20,"count":1},{"part":30,"count":5},{"part":20,"count":2,"gap":2}]"#
-        );
+        assert_eq!(x, vec![Extra { part: 43, n: 1 }]);
     }
 }

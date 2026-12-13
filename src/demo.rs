@@ -13,6 +13,7 @@ use std::{
 use crate::{
     inventory::{Addr, Device, Inventory, Mode, Seen},
     multicast::{self, Run},
+    ports::OpenPort,
     names::{Found, Src},
     scan::NetInfo,
     switches::{now_ms, Role, Side, SwitchDef},
@@ -30,10 +31,10 @@ enum St {
     New,
 }
 
-/// Les lignes nommées du plan de démonstration.
+/// Les flux nommés du plan de démonstration.
 fn names_of(device: &str) -> BTreeMap<u32, String> {
     let v: &[&str] = match device {
-        "Mélangeur" => &["PGM", "PVW", "Clean", "Aux 1", "Aux 2", "Multiviewer"],
+        "Mélangeur" => &["PGM", "PVW", "Clean", "Aux 1", "Aux 2", "Multiviewer", "Retour", "ISO"],
         "CAM 1 Plateau" => &["Plateau large"],
         _ => &[],
     };
@@ -159,7 +160,7 @@ const DEVICES: &[D] = &[
         mac: "00:0f:9b:44:10:02",
         host: 40,
         id: 30,
-        runs: &[(20, 6), (30, 300), (40, 2)],
+        runs: &[(20, 8), (30, 16), (40, 2)],
         nets: "gab",
         st: St::On,
     },
@@ -239,7 +240,7 @@ const DEVICES: &[D] = &[
         mac: "00:1c:ea:20:10:09",
         host: 80,
         id: 70,
-        runs: &[(22, 1), (30, 1)],
+        runs: &[(22, 1), (30, 2)],
         nets: "gab",
         st: St::On,
     },
@@ -249,7 +250,7 @@ const DEVICES: &[D] = &[
         mac: "3c:ec:ef:10:22:07",
         host: 11,
         id: 2,
-        runs: &[(20, 2), (30, 2)],
+        runs: &[(20, 2), (30, 4)],
         nets: "gab",
         st: St::On,
     },
@@ -503,17 +504,41 @@ impl D {
         matches!(self.st, St::On | St::New)
     }
 
+    /// Son plan, en flux (décrit en suites par partie, comme avant 0.5.0).
+    fn plan(&self) -> (Vec<multicast::Flow>, Vec<multicast::Extra>) {
+        let runs: Vec<Run> = self
+            .runs
+            .iter()
+            .map(|&(part, count)| Run::new(part, count))
+            .collect();
+        multicast::from_runs(&runs, &names_of(self.name))
+    }
+
     fn emitter(&self) -> multicast::Emitter {
+        let (flows, extras) = self.plan();
         multicast::Emitter {
             key: self.name.into(),
             name: self.name.into(),
             id: self.id,
-            runs: self
-                .runs
-                .iter()
-                .map(|&(part, count)| Run::new(part, count))
-                .collect(),
-            ..Default::default()
+            flows,
+            extras,
+        }
+    }
+
+    /// Ses ports ouverts simulés, selon son genre : (port, service, page web).
+    fn open_ports(&self) -> &'static [(u16, &'static str, Option<&'static str>)] {
+        match self.kind {
+            "srv" => &[(22, "SSH", None), (80, "HTTP", Some("http")), (443, "HTTPS", Some("https")), (3211, "NMOS", None)],
+            "sw" => &[(22, "SSH", None), (443, "HTTPS", Some("https"))],
+            "clk" => &[(22, "SSH", None), (80, "HTTP", Some("http"))],
+            "cam" => &[(80, "HTTP", Some("http")), (443, "HTTPS", Some("https")), (554, "RTSP", None), (3211, "NMOS", None)],
+            "mix" => &[(22, "SSH", None), (443, "HTTPS", Some("https")), (3211, "NMOS", None), (8080, "HTTP", Some("http")), (9990, "", None)],
+            "mon" => &[(23, "Telnet", None), (3211, "NMOS", None)],
+            "aud" => &[(80, "HTTP", Some("http")), (3211, "NMOS", None)],
+            "nas" => &[(22, "SSH", None), (80, "HTTP", Some("http")), (443, "HTTPS", Some("https")), (5000, "", None)],
+            "ap" => &[(22, "SSH", None), (443, "HTTPS", Some("https"))],
+            "prt" => &[(80, "HTTP", Some("http")), (443, "HTTPS", Some("https"))],
+            _ => &[],
         }
     }
 }
@@ -665,6 +690,7 @@ impl World {
             plugs: mgmt,
         });
         // Les groupes : chaque flux des émetteurs en ligne ; leurs abonnés.
+        let conv = multicast::Conv::default();
         let mut groups: BTreeMap<N, Vec<Group>> = BTreeMap::new();
         let sub = |names: &[&str]| -> Vec<usize> { names.iter().map(|n| idx(n)).collect() };
         for net in [N::A, N::B] {
@@ -677,13 +703,13 @@ impl World {
                 {
                     continue;
                 }
-                for fl in d.emitter().flows() {
-                    let Ok(a) = multicast::address(d.id, fl.part, fl.n) else {
+                for fl in d.emitter().essences() {
+                    let Ok(a) = conv.address(d.id, fl.part, fl.f) else {
                         continue;
                     };
                     let ip = if net == N::A { a.a } else { a.b };
                     let fam = multicast::family(fl.part).unwrap_or(0);
-                    let subs = match (d.kind, fam, fl.n) {
+                    let subs = match (d.kind, fam, fl.f) {
                         ("cam", 2, _) => sub(&["Strata strata-01", "Mélangeur", "Multiviewer"]),
                         ("cam", 3, _) => sub(&["Strata strata-01", "Console son"]),
                         ("mix", 2, n) if n <= 3 => sub(&["Strata strata-01", "Multiviewer"]),
@@ -828,13 +854,9 @@ impl World {
                 manual: d.st == St::Never,
                 known: true,
                 addrs,
-                flows: d
-                    .runs
-                    .iter()
-                    .map(|&(part, count)| Run::new(part, count))
-                    .collect(),
+                mcast: d.plan().0,
+                extras: d.plan().1,
                 first: now - 30 * 24 * 3600 * 1000,
-                flow_names: names_of(d.name),
                 ..Device::default()
             });
         }
@@ -854,6 +876,30 @@ impl World {
             }
         }
         v
+    }
+
+    /// Les ports ouverts que trouverait le serveur, par équipement (reconnu à son IP).
+    pub fn ports(&self, targets: &[(String, Ipv4Addr)]) -> Vec<(String, Vec<OpenPort>)> {
+        targets
+            .iter()
+            .filter_map(|(id, ip)| {
+                let ip_s = ip.to_string();
+                let d = DEVICES
+                    .iter()
+                    .find(|d| d.ports().into_iter().any(|p| d.ip(p) == ip_s))?;
+                let open = d
+                    .open_ports()
+                    .iter()
+                    .map(|&(port, service, web)| OpenPort {
+                        ip: ip.to_string(),
+                        port,
+                        service: service.into(),
+                        web: web.map(str::to_string),
+                    })
+                    .collect();
+                Some((id.clone(), open))
+            })
+            .collect()
     }
 
     /// Les noms que trouveraient le DNS inverse, le mDNS et le NetBIOS (en 10.0.0 seulement).
@@ -1306,7 +1352,7 @@ mod tests {
             .iter()
             .any(|g| g.group == "239.10.2.1".parse::<Ipv4Addr>().unwrap()
                 && g.source == Some(ENCODER_A.parse().unwrap())));
-        assert!(st.groups.len() > 300);
+        assert!(st.groups.len() > 100);
         assert_eq!(st.lldp.len(), 2);
         w.run(
             "leaf-a1",

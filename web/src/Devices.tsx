@@ -5,7 +5,7 @@
 // le tri sont gardés par personne. Les IP libres sont des lignes LIBRE, à leur place dans l'ordre
 // des IP (une suite de plus de 4 en un intervalle qu'un clic déplie) ; l'onglet « Libres » ne garde qu'elles.
 import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Copy, Download, Pin, RefreshCw, RotateCcw } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, Pin, RefreshCw, RotateCcw } from 'lucide-react';
 import { Dropdown, Field, Modal, Segmented, confirmDialog, openContextMenu, t, tc, toast } from '@strata/ui';
 import { api } from './api';
 import { friendly } from './errors';
@@ -13,7 +13,7 @@ import { usePoll } from './poll';
 import { usePref } from './prefs';
 import { firstFree, foldKey, freeRows, gapCopy, gapEnd, ipStr, isFree, mergeLines, unfold, type FreeRow, type Gap } from './free';
 import { colOrder, ipNum, keptOrder, move, rangeOrder, type SortKey } from './sort';
-import type { AddrView, Cell, Device, Devices as DevicesT, IpRange, Me, Mode, NameSrc } from './types';
+import type { AddrView, Cell, Device, Devices as DevicesT, IpRange, Me, Mode, NameSrc, OpenPort } from './types';
 import { BottomTabs, Dot, KINDS, KindIcon, Kpi, ago, clock, download, kindName } from './ui';
 
 type Filter = '' | '2110' | 'other' | 'new' | 'nofix' | 'dhcp' | 'conf' | 'off' | 'free';
@@ -41,8 +41,8 @@ function keep(d: Device, f: Filter): boolean {
 
 /** Les colonnes, dans l'ordre par défaut : le groupe des adresses (une sous-colonne par plage)
  * d'abord. Le tri se fait sur une colonne ou une plage (`ip:<cidr>`). */
-type Col = 'ip' | 'name' | 'type' | 'vendor' | 'mac' | 'id' | 'seen';
-const COLS: readonly Col[] = ['ip', 'name', 'type', 'vendor', 'mac', 'id', 'seen'];
+type Col = 'ip' | 'name' | 'type' | 'vendor' | 'mac' | 'id' | 'ports' | 'seen';
+const COLS: readonly Col[] = ['ip', 'name', 'type', 'ports', 'vendor', 'mac', 'id', 'seen'];
 type SortCol = Exclude<Col, 'ip'> | `ip:${string}`;
 interface Sort {
   col: SortCol;
@@ -70,6 +70,8 @@ function sortKey(d: Device, c: SortCol): SortKey {
       return d.mac || null;
     case 'id':
       return d.st2110 && d.id2110 ? d.id2110 : null;
+    case 'ports':
+      return d.ports.length ? (webOf(d) ? 1000 : 0) + d.ports.length : null;
     case 'seen':
       return d.seen || null;
     default:
@@ -91,6 +93,8 @@ function colName(c: Col): string {
       return 'MAC';
     case 'id':
       return t('ID 2110');
+    case 'ports':
+      return t('Ports');
     case 'seen':
       return t('Seen');
   }
@@ -176,6 +180,71 @@ function NameCell({ d }: { d: Device }) {
   );
 }
 
+/** La page web d'un équipement : HTTPS d'abord, sinon HTTP (null : aucune). */
+const webOf = (d: Device): OpenPort | null => d.ports.find((p) => p.web === 'https') ?? d.ports.find((p) => p.web) ?? null;
+const urlOf = (p: OpenPort) => `${p.web}://${p.ip}${(p.web === 'http' && p.port === 80) || (p.web === 'https' && p.port === 443) ? '' : `:${p.port}`}`;
+const portTip = (d: Device) => d.ports.map((p) => (p.service ? `${p.port} ${p.service}` : String(p.port))).join(' · ');
+
+/** Ouvre la page web de l'équipement dans un nouvel onglet du navigateur. */
+function WebLink({ p, label }: { p: OpenPort; label?: ReactNode }) {
+  return (
+    <a className={label ? 'st-btn small' : 'nw-web'} href={urlOf(p)} target="_blank" rel="noopener noreferrer" title={urlOf(p)} onClick={(e) => e.stopPropagation()}>
+      <ExternalLink size={13} />
+      {label}
+    </a>
+  );
+}
+
+/** Ses ports ouverts, en bref : la page web, puis les numéros (4 au plus). */
+function PortsCell({ d }: { d: Device }) {
+  if (!d.ports.length) return <span className="nw-muted">—</span>;
+  const web = webOf(d);
+  const nums = [...new Set(d.ports.map((p) => p.port))];
+  return (
+    <span className="nw-ports" title={portTip(d)}>
+      {web ? <WebLink p={web} /> : <span className="nw-web none" />}
+      {nums.slice(0, 4).map((n) => (
+        <span key={n} className="nw-pt nw-mono">
+          {n}
+        </span>
+      ))}
+      {nums.length > 4 && <span className="nw-muted nw-mono">+{nums.length - 4}</span>}
+    </span>
+  );
+}
+
+/** Ses ports ouverts en détail, IP par IP ; un port web s'ouvre dans un nouvel onglet. */
+function PortsDetail({ d }: { d: Device }) {
+  const ips = [...new Set(d.ports.map((p) => p.ip))];
+  return (
+    <div className="nw-pl">
+      {ips.map((ip) => (
+        <div key={ip} className="nw-plr">
+          <span className="nw-mono nw-t2">{ip}</span>
+          <div className="nw-pchips">
+            {d.ports
+              .filter((p) => p.ip === ip)
+              .map((p) =>
+                p.web ? (
+                  <a key={p.port} className="nw-pchip web" href={urlOf(p)} target="_blank" rel="noopener noreferrer" title={urlOf(p)}>
+                    <b className="nw-mono">{p.port}</b>
+                    <small>{p.service}</small>
+                    <ExternalLink size={11} />
+                  </a>
+                ) : (
+                  <span key={p.port} className="nw-pchip">
+                    <b className="nw-mono">{p.port}</b>
+                    {p.service && <small>{p.service}</small>}
+                  </span>
+                ),
+              )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function cellOf(d: Device, c: Exclude<Col, 'ip'>, now: number): ReactNode {
   switch (c) {
     case 'name':
@@ -193,6 +262,8 @@ function cellOf(d: Device, c: Exclude<Col, 'ip'>, now: number): ReactNode {
       return <span className="nw-mono nw-muted">{d.mac || '—'}</span>;
     case 'id':
       return d.st2110 && d.id2110 ? <span className="nw-mono">{d.id2110}</span> : <span className="nw-muted">—</span>;
+    case 'ports':
+      return <PortsCell d={d} />;
     case 'seen':
       return <span className="nw-muted">{d.online ? t('just now') : ago(d.seen, now)}</span>;
   }
@@ -874,6 +945,7 @@ function DeviceDialog({
       {d && !d.seen && <span className="nw-tag">{t('Never seen')}</span>}
     </span>
   );
+  const web = d ? webOf(d) : null;
   return (
     <Modal
       title={title}
@@ -882,6 +954,7 @@ function DeviceDialog({
       onSubmit={readOnly ? undefined : () => void save()}
       footer={
         <>
+          {web && <WebLink p={web} label={t('Web page')} />}
           {d && !readOnly && (
             <button type="button" className="st-btn" onClick={() => void remove()}>
               {t('Remove')}
@@ -1006,6 +1079,11 @@ function DeviceDialog({
             )}
           </div>
         </Field>
+        {d && d.ports.length > 0 && (
+          <Field label={t('Open ports')} group>
+            <PortsDetail d={d} />
+          </Field>
+        )}
         <div className="nw-row2">
           <Field label={t('Assignment')} group>
             <Segmented

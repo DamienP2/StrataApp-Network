@@ -1,4 +1,5 @@
 // Ce que renvoie le serveur de Network.
+import type { EssKey } from './plan';
 /** Le réseau multicast d'un switch : A, B, ou aucun (`g`). */
 export type Side = 'a' | 'b' | 'g';
 export type Cell = 'none' | 'fixed' | 'unset' | 'dhcp' | 'diff' | 'conflict';
@@ -72,6 +73,16 @@ export interface Device {
   /** Ses adresses, dans l'ordre des IP. */
   addrs: AddrView[];
   flows: number;
+  /** Ses ports TCP ouverts (vus au dernier scan), dans l'ordre. */
+  ports: OpenPort[];
+}
+
+/** Un port ouvert : son IP, son numéro, le service reconnu ; `web` : une page à ouvrir. */
+export interface OpenPort {
+  ip: string;
+  port: number;
+  service: string;
+  web?: 'http' | 'https';
 }
 
 export interface Devices {
@@ -148,7 +159,8 @@ export interface McastGroup {
   source: string | null;
   iif: string;
   ports: string[];
-  flow: { name: string; part: number; n: number } | null;
+  /** L'essence du plan : son émetteur, sa norme, son flux (0 : hors flux), sa place. */
+  flow: { name: string; part: number; n: number; slot: EssKey | 'extra' } | null;
   convention: boolean;
 }
 
@@ -196,13 +208,6 @@ export interface TLink {
   ports: string[];
 }
 
-export interface Run {
-  part: number;
-  count: number;
-  /** Les numéros laissés vides dans son essence juste avant elle. */
-  gap?: number;
-}
-
 /** Un équipement à choisir : de quoi le chercher. */
 export interface PickItem {
   id: string;
@@ -215,27 +220,40 @@ export interface PickItem {
   id2110: number;
 }
 
+/** Une essence d'un flux : sa norme, ses adresses A (rouge) et B (bleu), son port. */
+export interface Ess {
+  part: number;
+  /** Son n° dans l'essence (le 4e octet, au-delà de 254 sur l'ID suivant). */
+  f: number;
+  a: string;
+  b: string;
+  port: number;
+  usedBy: string[];
+  seen: boolean;
+}
+
+/** Un flux d'un émetteur, comme dans le Core : une vidéo, deux audios, l'ANC (activable). */
+export interface Flow {
+  n: number;
+  name: string;
+  /** null : absente (un plan d'avant 0.5.0, un audio seul). */
+  video: Ess | null;
+  audio: [Ess | null, Ess | null];
+  anc: Ess | null;
+}
+
 export interface Emitter extends Omit<PickItem, 'id'> {
   device: string;
   /** Le nom saisi ("" : celui trouvé sur le réseau). */
   label: string;
   id: number;
   reserved: [number, number];
-  runs: Run[];
-  /** Le nom de chaque ligne (n° de flux F) nommée. */
-  names: Record<string, string>;
+  flows: Flow[];
+  /** Ses données hors flux (2110-41, -43). */
+  extras: (Ess | null)[];
   count: number;
+  /** Ses écarts. */
   gaps: number;
-}
-
-export interface Row {
-  part: number;
-  n: number;
-  a: string;
-  b: string;
-  port: number;
-  usedBy: string[];
-  seen: boolean;
 }
 
 export interface Proposal {
@@ -265,7 +283,7 @@ export type Problem =
 
 export interface Mcast {
   emitters: Emitter[];
-  rows: Record<string, Row[]>;
+  convention: Convention;
   problems: Problem[];
   deviations: Deviation[];
   total: number;
@@ -276,14 +294,22 @@ export interface Mcast {
 }
 
 export interface Preview {
-  /** Le premier n° de flux (le même pour toutes les essences). */
-  from: number;
   count: number;
-  /** Une essence en retard : ses numéros d'avant restent vides. */
-  late: boolean;
-  rows: { n: number; cells: { part: number; a: string; b: string; port: number }[] }[];
+  flows: Flow[];
   error: { id: number } | null;
   clash: number[];
-  issues: string[];
   reserve: [number, number] | null;
+}
+
+/** La convention d'adressage : {prefix}.{E}{R}.{ID}.{F}, un port par norme. */
+export interface Convention {
+  prefix: number;
+  /** Le chiffre E de chaque essence. */
+  e: { video: number; audio: number; data: number };
+  /** Le chiffre R de chaque réseau. */
+  r: { a: number; b: number };
+  /** Le port de chaque norme ST 2110 (« 20 », « 22 »…). */
+  ports: Record<string, number>;
+  /** La plage des ID d'équipement. */
+  ids: [number, number];
 }

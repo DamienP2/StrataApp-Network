@@ -1,7 +1,8 @@
 //! Le plan multicast de la régie : les émetteurs (les équipements ST 2110 qui ont un ID), leurs
-//! flux et leurs adresses ; les groupes vus sur les switchs qui sortent de la convention ou du
-//! plan (les écarts), avec l'adresse proposée.
+//! flux (vidéo, Audio 1, Audio 2, ANC) et leurs adresses selon la convention ; les groupes vus
+//! sur les switchs qui sortent de la convention ou du plan (les écarts), avec l'adresse proposée.
 use serde::Serialize;
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     net::Ipv4Addr,
@@ -9,10 +10,21 @@ use std::{
 
 use crate::{
     core::CoreFlow,
-    inventory::Inventory,
-    multicast::{self, Emitter},
+    inventory::{Device, Inventory},
+    multicast::{self, Conv, Emitter, Ess, Slot},
     switches::Side,
 };
+
+/// L'émetteur d'un équipement (son ID, ses flux).
+pub fn emitter_of(d: &Device) -> Emitter {
+    Emitter {
+        key: d.id.clone(),
+        name: d.title(),
+        id: d.id2110,
+        flows: d.mcast.clone(),
+        extras: d.extras.clone(),
+    }
+}
 
 /// Les émetteurs de l'inventaire.
 pub fn emitters(inv: &Inventory) -> Vec<Emitter> {
@@ -20,29 +32,10 @@ pub fn emitters(inv: &Inventory) -> Vec<Emitter> {
         .devices
         .iter()
         .filter(|d| d.st2110 && d.id2110 > 0)
-        .map(|d| Emitter {
-            key: d.id.clone(),
-            name: d.title(),
-            id: d.id2110,
-            runs: d.flows.clone(),
-            names: d.flow_names.clone(),
-        })
+        .map(emitter_of)
         .collect();
     v.sort_by_key(|e| e.id);
     v
-}
-
-/// Un flux du plan, pour le tableau.
-#[derive(Serialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Row {
-    pub part: u8,
-    pub n: u32,
-    pub a: Ipv4Addr,
-    pub b: Ipv4Addr,
-    pub port: u16,
-    pub used_by: Vec<String>,
-    pub seen: bool,
 }
 
 /// Les flux du Core par adresse (A ou B).
@@ -59,35 +52,57 @@ pub fn usage(flows: &[CoreFlow]) -> HashMap<Ipv4Addr, Vec<String>> {
     m
 }
 
-/// Les flux d'un émetteur par essence, dans l'ordre des numéros.
-pub fn rows(
+/// Une essence pour l'interface : sa norme, ses adresses A et B, son port, qui l'utilise, si
+/// elle est vue (null : hors de la plage des ID).
+fn ess_view(
+    c: &Conv,
+    e: &Emitter,
+    x: &Ess,
+    used: &HashMap<Ipv4Addr, Vec<String>>,
+    seen: &BTreeSet<Ipv4Addr>,
+) -> Value {
+    let Ok(a) = c.address(e.id, x.part, x.f) else {
+        return Value::Null;
+    };
+    let mut used_by = used.get(&a.a).cloned().unwrap_or_default();
+    for u in used.get(&a.b).into_iter().flatten() {
+        if !used_by.contains(u) {
+            used_by.push(u.clone());
+        }
+    }
+    json!({ "part": x.part, "f": x.f, "a": a.a, "b": a.b, "port": a.port, "usedBy": used_by,
+            "seen": seen.contains(&a.a) || seen.contains(&a.b) })
+}
+
+/// Les flux d'un émetteur pour l'interface (chacun : vidéo, deux audios, ANC ; null : absent),
+/// et ses données hors flux.
+pub fn flows_view(
+    c: &Conv,
     e: &Emitter,
     used: &HashMap<Ipv4Addr, Vec<String>>,
     seen: &BTreeSet<Ipv4Addr>,
-) -> Vec<Row> {
-    let mut flows = e.flows();
-    flows.sort_by_key(|f| (multicast::family(f.part), f.n));
-    flows
+) -> (Vec<Value>, Vec<Value>) {
+    let all = e.essences();
+    let get = |n: u32, slot: Slot| {
+        all.iter()
+            .find(|x| x.flow == n && x.slot == slot)
+            .map_or(Value::Null, |x| ess_view(c, e, x, used, seen))
+    };
+    let mut flows: Vec<&multicast::Flow> = e.flows.iter().collect();
+    flows.sort_by_key(|f| f.n);
+    let flows = flows
         .into_iter()
-        .filter_map(|f| {
-            let x = multicast::address(e.id, f.part, f.n).ok()?;
-            let mut used_by = used.get(&x.a).cloned().unwrap_or_default();
-            for u in used.get(&x.b).into_iter().flatten() {
-                if !used_by.contains(u) {
-                    used_by.push(u.clone());
-                }
-            }
-            Some(Row {
-                part: f.part,
-                n: f.n,
-                a: x.a,
-                b: x.b,
-                port: x.port,
-                used_by,
-                seen: seen.contains(&x.a) || seen.contains(&x.b),
-            })
+        .map(|f| {
+            json!({ "n": f.n, "name": f.name, "video": get(f.n, Slot::Video),
+                    "audio": [get(f.n, Slot::Audio1), get(f.n, Slot::Audio2)], "anc": get(f.n, Slot::Anc) })
         })
-        .collect()
+        .collect();
+    let extras = all
+        .iter()
+        .filter(|x| x.slot == Slot::Extra)
+        .map(|x| ess_view(c, e, x, used, seen))
+        .collect();
+    (flows, extras)
 }
 
 /// Un groupe vu sur un switch.
@@ -130,6 +145,7 @@ pub struct Proposal {
 
 /// Les écarts des groupes vus.
 pub fn deviations(
+    c: &Conv,
     inv: &Inventory,
     plan: &[Emitter],
     seen: &[SeenGroup],
@@ -139,7 +155,7 @@ pub fn deviations(
     // Les groupes hors plan, réunis par adresse.
     let mut off: BTreeMap<Ipv4Addr, (Option<Ipv4Addr>, Side, Vec<String>)> = BTreeMap::new();
     for g in seen {
-        if multicast::find(plan, g.group).is_some() {
+        if multicast::find(c, plan, g.group).is_some() {
             continue;
         }
         let e = off.entry(g.group).or_insert((None, g.net, Vec::new()));
@@ -163,7 +179,7 @@ pub fn deviations(
     );
     let mut by: BTreeMap<Key, Seen> = BTreeMap::new();
     for (ip, (source, net, switches)) in off {
-        let conv = multicast::parse(ip).ok();
+        let conv = c.parse(ip).ok();
         // L'émetteur : la source vue, sinon l'ID de l'adresse.
         // Deux équipements vus à la même adresse : l'intrus (celui dont ce n'est pas l'IP voulue).
         let by_source = source.and_then(|s| {
@@ -197,13 +213,14 @@ pub fn deviations(
         };
         let cf = core_of(ip);
         let part = cf.map(|f| f.part()).or_else(|| {
-            let c = conv?;
+            let p = conv?;
             let d = dev?;
-            d.flows
+            emitter_of(d)
+                .essences()
                 .iter()
-                .find(|r| multicast::family(r.part) == Some(c.family))
-                .map(|r| r.part)
-                .or_else(|| multicast::default_part(c.family))
+                .find(|x| multicast::family(x.part) == Some(p.family))
+                .map(|x| x.part)
+                .or_else(|| multicast::default_part(p.family))
         });
         let part = part.or_else(|| conv.and_then(|c| multicast::default_part(c.family)));
         let reason = if conv.is_some() { "plan" } else { "convention" };
@@ -251,16 +268,18 @@ pub fn deviations(
         // Les n° proposés : les flux du plan de cette partie encore jamais vus, puis les suivants.
         let mut free: Vec<(u32, bool)> = Vec::new();
         if let (Some(e), Some(p)) = (em, part) {
-            for f in e.flows().into_iter().filter(|f| f.part == p) {
-                if let Ok(x) = multicast::address(e.id, p, f.n) {
-                    if !all.contains(&x.a) && !all.contains(&x.b) {
-                        free.push((f.n, true));
+            for x in e.essences().into_iter().filter(|x| x.part == p) {
+                if let Ok(a) = c.address(e.id, p, x.f) {
+                    if !all.contains(&a.a) && !all.contains(&a.b) {
+                        free.push((x.f, true));
                     }
                 }
             }
         }
         let rows = a.len().max(b.len());
-        let mut next = em.zip(part).map_or(1, |(e, p)| e.next(p));
+        let mut next = em.zip(part).map_or(1, |(e, p)| {
+            multicast::family(p).map_or(1, |fam| e.last(fam) + 1)
+        });
         for k in 0..rows {
             let proposal = match (d, part) {
                 (Some(d), Some(p)) if d.id2110 > 0 => {
@@ -270,7 +289,7 @@ pub fn deviations(
                         next += 1;
                         (next - 1, false)
                     };
-                    multicast::address(d.id2110, p, n).ok().map(|x| Proposal {
+                    c.address(d.id2110, p, n).ok().map(|x| Proposal {
                         n,
                         a: x.a,
                         b: x.b,
@@ -297,7 +316,7 @@ pub fn deviations(
 }
 
 /// Le plan en CSV (séparé par des points-virgules, pour un tableur réglé en français).
-pub fn csv(plan: &[Emitter], used: &HashMap<Ipv4Addr, Vec<String>>) -> String {
+pub fn csv(c: &Conv, plan: &[Emitter], used: &HashMap<Ipv4Addr, Vec<String>>) -> String {
     let q = |s: &str| {
         if s.contains([';', '"', '\n']) {
             format!("\"{}\"", s.replace('"', "\"\""))
@@ -305,21 +324,40 @@ pub fn csv(plan: &[Emitter], used: &HashMap<Ipv4Addr, Vec<String>>) -> String {
             s.to_string()
         }
     };
-    let mut s =
-        String::from("\u{feff}Équipement;ID;Norme;Flux;Nom;Réseau A;Réseau B;Port;Utilisé par\n");
+    let mut s = String::from(
+        "\u{feff}Équipement;ID;Flux;Nom;Essence;Norme;Réseau A;Réseau B;Port;Utilisé par\n",
+    );
     for e in plan {
-        for r in rows(e, used, &BTreeSet::new()) {
+        for x in e.essences() {
+            let Ok(a) = c.address(e.id, x.part, x.f) else {
+                continue;
+            };
+            let what = match x.slot {
+                Slot::Video => "Vidéo",
+                Slot::Audio1 => "Audio 1",
+                Slot::Audio2 => "Audio 2",
+                Slot::Anc => "ANC",
+                Slot::Extra => "Données",
+            };
+            let flow = e.flows.iter().find(|f| f.n == x.flow);
+            let mut by = used.get(&a.a).cloned().unwrap_or_default();
+            for u in used.get(&a.b).into_iter().flatten() {
+                if !by.contains(u) {
+                    by.push(u.clone());
+                }
+            }
             s.push_str(&format!(
-                "{};{};ST 2110-{};{};{};{};{};{};{}\n",
+                "{};{};{};{};{};ST 2110-{};{};{};{};{}\n",
                 q(&e.name),
                 e.id,
-                r.part,
-                r.n,
-                q(e.names.get(&r.n).map_or("", String::as_str)),
-                r.a,
-                r.b,
-                r.port,
-                q(&r.used_by.join(", "))
+                if x.flow > 0 { x.flow.to_string() } else { String::new() },
+                q(flow.map_or("", |f| f.name.as_str())),
+                what,
+                x.part,
+                a.a,
+                a.b,
+                a.port,
+                q(&by.join(", "))
             ));
         }
     }
@@ -329,34 +367,45 @@ pub fn csv(plan: &[Emitter], used: &HashMap<Ipv4Addr, Vec<String>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        inventory::{tests::addr, Device},
-        multicast::Run,
-    };
+    use crate::{inventory::tests::addr, multicast::Flow};
 
     fn ip(s: &str) -> Ipv4Addr {
         s.parse().unwrap()
     }
 
     fn inv() -> Inventory {
-        let dev = |id: &str, name: &str, id2110: u32, a_ip: &str, runs: &[(u8, u32)]| Device {
+        let dev = |id: &str, name: &str, id2110: u32, a_ip: &str, mcast: Vec<Flow>| Device {
             id: id.into(),
             name: name.into(),
             st2110: true,
             id2110,
             known: true,
             addrs: vec![addr("", a_ip, a_ip)],
-            flows: runs
-                .iter()
-                .map(|&(part, count)| Run::new(part, count))
-                .collect(),
+            mcast,
             ..Device::default()
         };
         Inventory {
             devices: vec![
-                dev("cam1", "CAM 1", 23, "192.168.10.31", &[(20, 1), (30, 2)]),
-                dev("enc", "Encodeur", 70, "192.168.10.80", &[(22, 1), (30, 1)]),
-                dev("gfx", "Graphics", 2, "192.168.10.11", &[(20, 2)]),
+                dev("cam1", "CAM 1", 23, "192.168.10.31", vec![Flow::full(1, "", 20, 30, false)]),
+                dev("enc", "Encodeur", 70, "192.168.10.80", vec![Flow::full(1, "", 22, 30, false)]),
+                dev(
+                    "gfx",
+                    "Graphics",
+                    2,
+                    "192.168.10.11",
+                    vec![
+                        Flow {
+                            n: 1,
+                            video: Some(20),
+                            ..Flow::default()
+                        },
+                        Flow {
+                            n: 2,
+                            video: Some(20),
+                            ..Flow::default()
+                        },
+                    ],
+                ),
             ],
             ..Inventory::default()
         }
@@ -391,15 +440,18 @@ mod tests {
         }];
         let used = usage(&core);
         let seen: BTreeSet<Ipv4Addr> = [ip("239.22.23.1")].into_iter().collect();
-        let r = rows(&plan[1], &used, &seen);
-        assert_eq!(r.len(), 3);
-        assert_eq!(
-            (r[0].a, r[0].port, r[0].used_by.clone(), r[0].seen),
-            (ip("239.21.23.1"), 20000, vec!["CAM 1".to_string()], true)
-        );
-        assert_eq!((r[2].a, r[2].seen), (ip("239.31.23.2"), false));
-        let c = csv(&plan, &used);
-        assert!(c.contains("CAM 1;23;ST 2110-20;1;;239.21.23.1;239.22.23.1;20000;CAM 1\n"));
+        let c = Conv::default();
+        let (flows, extras) = flows_view(&c, &plan[1], &used, &seen);
+        assert_eq!((flows.len(), extras.len()), (1, 0));
+        let f = &flows[0];
+        assert_eq!(f["video"]["a"], "239.21.23.1");
+        assert_eq!(f["video"]["usedBy"], json!(["CAM 1"]));
+        assert_eq!(f["video"]["seen"], true);
+        assert_eq!((f["audio"][1]["a"].as_str(), f["audio"][1]["seen"].as_bool()), (Some("239.31.23.2"), Some(false)));
+        assert!(f["anc"].is_null());
+        let text = csv(&c, &plan, &used);
+        assert!(text.contains("CAM 1;23;1;;Vidéo;ST 2110-20;239.21.23.1;239.22.23.1;20000;CAM 1\n"));
+        assert!(text.contains("CAM 1;23;1;;Audio 2;ST 2110-30;239.31.23.2;239.32.23.2;30000;\n"));
     }
 
     #[test]
@@ -426,7 +478,7 @@ mod tests {
             red: Some((ip("239.10.2.1"), 5004)),
             blue: Some((ip("239.11.2.1"), 5004)),
         }];
-        let d = deviations(&inv, &plan, &seen, &core);
+        let d = deviations(&Conv::default(), &inv, &plan, &seen, &core);
         assert_eq!(d.len(), 3, "{d:#?}");
         let enc = d
             .iter()
@@ -477,7 +529,7 @@ mod tests {
             g("239.21.23.1", None, Side::A),
             g("239.21.23.2", Some("192.168.10.31"), Side::A),
         ];
-        let d = deviations(&inv, &plan, &seen, &[]);
+        let d = deviations(&Conv::default(), &inv, &plan, &seen, &[]);
         assert_eq!(d.len(), 1);
         let p = d[0].proposal.clone().unwrap();
         assert_eq!((p.a, p.n, p.in_plan), (ip("239.21.23.2"), 2, false));

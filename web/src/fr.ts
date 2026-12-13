@@ -197,6 +197,17 @@ export const fr: Record<string, string> = {
   'Seen B': 'Vu B',
   'Proposed A': 'Proposé A',
   'Proposed B': 'Proposé B',
+  // Multicast par flux
+  Delete: 'Supprimer',
+  Rename: 'Renommer',
+  'With ANC': 'Avec ANC',
+  'Without ANC': 'Sans ANC',
+  'Delete flow {n}?': 'Supprimer le flux {n} ?',
+  'Audio 1': 'Audio 1',
+  'Audio 2': 'Audio 2',
+  // Équipements : ports
+  'Open ports': 'Ports ouverts',
+  'Web page': 'Page web',
   // Erreurs du serveur
   'The server does not answer': 'Le serveur ne répond pas',
   'Bad address': 'Adresse invalide',

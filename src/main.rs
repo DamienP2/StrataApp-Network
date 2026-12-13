@@ -11,6 +11,7 @@ mod names;
 mod nxos;
 mod oui;
 mod plan;
+mod ports;
 mod scan;
 mod ssh;
 mod store;
@@ -115,6 +116,12 @@ impl App {
         }
     }
 
+    /// La convention d'adressage multicast : la seule lecture, pour tout Network. Elle sera lue
+    /// depuis le Core (Flux › ST 2110) ; en repli, la convention par défaut.
+    pub fn convention(&self) -> multicast::Conv {
+        multicast::Conv::default()
+    }
+
     /// Le serveur a des cartes média (réglées dans le Core) : il est lui-même ST 2110.
     fn media(&self) -> bool {
         self.shared().is_some_and(|v| core::has_media(&v))
@@ -173,6 +180,25 @@ impl App {
         {
             let _w = self.write.lock().unwrap();
             self.inv.write().unwrap().apply_names(&found);
+        }
+        self.save_inv();
+        // Les ports ouverts des équipements en ligne, sur leur IP de gestion.
+        let mgmt = self.shared().as_ref().and_then(core::management_ip);
+        let targets = self
+            .inv
+            .read()
+            .unwrap()
+            .port_targets(mgmt, now_ms(), ONLINE)
+            .into_iter()
+            .filter(|(_, ip)| !own.contains(ip))
+            .collect::<Vec<_>>();
+        let open = match &self.demo {
+            Some(w) => w.ports(&targets),
+            None => ports::probe_all(&targets),
+        };
+        {
+            let _w = self.write.lock().unwrap();
+            self.inv.write().unwrap().set_ports(open);
         }
         self.save_inv();
         self.scanning.store(false, Ordering::SeqCst);
@@ -247,7 +273,7 @@ fn own_device(inv: &mut Inventory, nets: &[NetInfo], server: &str, media: bool) 
     let gone: Vec<usize> = holders
         .iter()
         .copied()
-        .filter(|&x| x != keep && !inv.devices[x].known && inv.devices[x].flows.is_empty())
+        .filter(|&x| x != keep && !inv.devices[x].known && !inv.devices[x].has_plan())
         .collect();
     let moved: Vec<inventory::Addr> = gone
         .iter()

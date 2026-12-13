@@ -17,6 +17,13 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   Attribution « Réservation DHCP » : export des réservations, une par adresse (suffixes `-1`, `-2`
   si l'équipement en a plusieurs), pour dnsmasq ou ISC dhcpd (pas de serveur DHCP intégré) ;
   « Manuelle » : rien de plus.
+- **Ports ouverts** : après chaque scan, une liste fixe de ports TCP courants (21, 22, 23, 80, 443,
+  554, 3211, 3212, 5000, 8000, 8080, 8443, 9990) est essayée sur chaque équipement en ligne, à son
+  IP dans la plage de gestion du serveur (`network.management` du Core), sinon à sa première IP
+  vue ; connexion de 400 ms, 32 équipements à la fois. Une page web est reconnue à sa réponse
+  (`HTTP/…` en clair ; une alerte TLS, ou 443 / 8443 muets : HTTPS). Colonne « Ports » (la page
+  web, puis les numéros) et détail IP par IP dans la fenêtre de l'équipement ; « Page web » ouvre
+  la page dans un nouvel onglet du navigateur.
 - **Migration 0.2.0** : au premier démarrage, les IP Gestion / Média A / Média B de chaque
   équipement deviennent ses adresses (rangées dans la plage qui les contient), sans rien perdre ;
   le fichier d'origine est gardé dans `devices-0.2.json`.
@@ -58,34 +65,41 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   une vue par plage (les liens qui portent une adresse de la plage) ou tout. Un switch peut porter
   le réseau multicast A ou B (placement, écarts multicast) ; le rouge et le bleu sont réservés au
   multicast 239.x.
-- **Multicast** : le plan ST 2110 par émetteur, une ligne par n° de flux F : Flux, Nom, puis
-  Vidéo, Audio, Données (leur nombre en tête), chacune en A et B ; une norme autre que celle par
-  défaut (22, 31, 41, 43) en petit après l'adresse A ; norme, port et « Utilisé par » (les flux du
-  Core, `/api/hardware/shared`) en infobulle, un point quand le flux est vu. Les onglets Vidéo /
-  Audio / Données ne gardent que leur essence. Une ligne se nomme en place (clic, Entrée ; Échap
-  annule ; vide : sans nom), un nom par (émetteur, F), repris dans l'export CSV. « + Flux » ajoute à
-  l'émetteur choisi : **liés** (les essences choisies sous les mêmes numéros, à partir du premier
-  libre pour toutes ; une essence en retard garde ses numéros d'avant vides, « Commence au flux
-  N ») ou **séparés** (une essence, à la suite de ses flux), un nombre, un nom (« Nom 1 »,
-  « Nom 2 »… pour plusieurs), une norme par essence, avec aperçu. Les contrôles, l'export CSV et
-  les écarts (groupes vus sur les switchs hors convention ou hors plan, avec l'adresse proposée)
-  tiennent compte des trous. Seuls les équipements marqués ST 2110 sont proposés. Un émetteur se
-  modifie (nom, ID, nombre de flux par norme ; un ID changé recalcule ses adresses, après
-  confirmation) ou se retire du plan (ses ID et ses noms sont libérés, l'équipement reste).
+- **Multicast** : le plan ST 2110 par émetteur, par flux comme dans le Core : chaque flux a une
+  vidéo (2110-20 ou -22), Audio 1 et Audio 2 (2110-30 ou -31) et l'ANC (2110-40) activable. Une
+  ligne par flux : Flux, Nom, puis chaque essence (son port en tête) en A et B ; une norme autre que
+  celle par défaut en petit après l'adresse A ; norme, port et « Utilisé par » (les flux du Core,
+  `/api/hardware/shared`) en infobulle, un point quand l'essence est vue. Les onglets Vidéo /
+  Audio / ANC ne gardent que leurs colonnes. Un flux se nomme en place (clic, Entrée ; Échap
+  annule ; vide : sans nom) ; son menu le renomme, active ou coupe son ANC, le supprime (son
+  numéro est repris par le prochain flux ajouté). « + Flux » : un nombre, un nom (« Nom 1 »,
+  « Nom 2 »… pour plusieurs), la norme vidéo et audio, l'ANC, avec aperçu des adresses. Les
+  données 2110-41 et -43 restent hors des flux (un tableau « Données »). Les contrôles, l'export
+  CSV (une ligne par essence) et les écarts (groupes vus sur les switchs hors convention ou hors
+  plan, avec l'adresse proposée ; « Corriger » met l'essence dans son flux) suivent le plan.
+  Seuls les équipements marqués ST 2110 sont proposés. Un émetteur se modifie (nom, ID ; un ID
+  changé recalcule ses adresses, après confirmation) ou se retire du plan (ses ID sont libérés,
+  l'équipement reste). Le motif de la convention est montré, en lecture seule.
+- **Migration 0.5.0** : au premier démarrage, le plan d'avant (des suites par norme) devient des
+  flux sans qu'aucune adresse ne change : la vidéo n° n au flux n, l'audio n° n au flux ⌈n/2⌉
+  (Audio 1 si n est impair), l'ANC n° n au flux n, 2110-41 et -43 hors flux ; le nom de la ligne n
+  va au flux n. Un équipement audio seul a des flux sans vidéo. Le fichier d'origine est gardé dans
+  `devices-0.4.json`.
 
 ## Convention multicast
 
-`239.{E}{R}.{ID}.{F}`, port = partie ST 2110 × 1000.
+`239.{E}{R}.{ID}.{F}`, port = partie ST 2110 × 1000. Network la lit par une seule fonction
+(`App::convention`) : elle sera lue depuis le Core (Flux › ST 2110) ; en repli, celle-ci.
 
 | | |
 |---|---|
 | E | 2 vidéo (2110-20, -22), 3 audio (-30, -31), 4 données (-40, -41, -43) |
 | R | 1 réseau A, 2 réseau B |
 | ID | l'équipement émetteur, 1 à 254, le même sur A et B |
-| F | le n° du flux dans son essence, 1 à 254 |
+| F | le n° dans l'essence, 1 à 254 : flux n → vidéo n, Audio 1 2n − 1, Audio 2 2n, ANC n |
 
-Au-delà de 254 flux d'une essence : 3e octet = ID + (n − 1) div 254, 4e = (n − 1) mod 254 + 1 ;
-chaque ID ainsi pris est réservé à l'équipement. Exemple : ID 30, audio n° 300 →
+Au-delà de F 254 : 3e octet = ID + (F − 1) div 254, 4e = (F − 1) mod 254 + 1 ; chaque ID ainsi
+pris est réservé à l'équipement. Exemple : ID 30, flux 150 → Audio 2 F 300 →
 `239.31.31.46` / `239.32.31.46`, port 30000.
 
 ## Identifiants des switchs
@@ -111,4 +125,4 @@ mêmes commandes NX-OS que de vrais switchs, avec des noms trouvés (LLDP, DNS, 
 des baux DHCP vus par le snooping. `STRATA_NETWORK_DEV=1` : un utilisateur de
 développement sans le Core. Interface : `cd web && npm run dev` (http://localhost:5173) ;
 `npm test` : le tri et l'ordre des colonnes (et des plages), la recherche d'un équipement, les IP
-libres (intervalles, lignes LIBRE parmi les équipements), le plan en lignes.
+libres (intervalles, lignes LIBRE parmi les équipements), le plan par flux.

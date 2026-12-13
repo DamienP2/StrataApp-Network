@@ -196,11 +196,21 @@ pub struct Device {
     /// `addrs` au chargement ; jamais réécrite.
     #[serde(skip_serializing)]
     pub ifs: BTreeMap<String, Addr>,
-    /// Ses flux ST 2110 (des suites par partie : 20, 22, 30…) : le plan multicast.
+    /// Avant 0.5.0 : ses flux en suites par partie, et le nom des lignes (par F) ; repris dans
+    /// `mcast` au chargement, jamais réécrits.
+    #[serde(skip_serializing)]
     pub flows: Vec<crate::multicast::Run>,
-    /// Le nom de ses lignes du plan multicast, par n° de flux F.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing)]
     pub flow_names: BTreeMap<u32, String>,
+    /// Ses flux ST 2110 (vidéo, Audio 1, Audio 2, ANC) : le plan multicast.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcast: Vec<crate::multicast::Flow>,
+    /// Ses données hors flux (2110-41, -43).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extras: Vec<crate::multicast::Extra>,
+    /// Ses ports TCP ouverts, vus au dernier scan.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<crate::ports::OpenPort>,
     /// Vu pour la première fois (ms).
     pub first: u64,
     /// Les noms trouvés sur le réseau, par source (le nom saisi à la main passe avant).
@@ -209,6 +219,27 @@ pub struct Device {
 }
 
 impl Device {
+    /// Il a des flux dans le plan multicast.
+    pub fn has_plan(&self) -> bool {
+        !self.mcast.is_empty() || !self.extras.is_empty()
+    }
+
+    /// Le plan d'avant 0.5.0 (suites par partie) repris en flux, les adresses inchangées. Vrai
+    /// s'il y en avait un.
+    pub fn migrate_plan(&mut self) -> bool {
+        if self.flows.is_empty() {
+            return false;
+        }
+        if !self.has_plan() {
+            let (f, x) = crate::multicast::from_runs(&self.flows, &self.flow_names);
+            self.mcast = f;
+            self.extras = x;
+        }
+        self.flows.clear();
+        self.flow_names.clear();
+        true
+    }
+
     /// Le nom montré : celui saisi à la main, sinon le meilleur trouvé.
     pub fn label(&self) -> &str {
         names::pick(&self.name, &self.found).0
@@ -295,6 +326,8 @@ pub struct Inventory {
 const FILE: &str = "devices.json";
 /// La copie du fichier de 0.2.0, gardée à la migration.
 const OLD_FILE: &str = "devices-0.2.json";
+/// La copie du fichier d'avant le plan par flux (0.4), gardée à la reprise.
+const OLD_PLAN_FILE: &str = "devices-0.4.json";
 
 /// Deux MAC d'un même équipement : même constructeur, à quelques unités l'une de l'autre.
 #[cfg(test)]
@@ -356,6 +389,19 @@ impl Inventory {
         for d in &mut inv.devices {
             if d.migrate() {
                 migrated += 1;
+            }
+        }
+        let plans = inv.devices.iter_mut().map(Device::migrate_plan).filter(|m| *m).count();
+        if plans > 0 {
+            let old = dir.join(OLD_PLAN_FILE);
+            if !old.exists() {
+                if let Err(e) = std::fs::write(&old, &bytes) {
+                    tracing::warn!("WARN cannot keep {OLD_PLAN_FILE}: {e}");
+                }
+            }
+            match inv.save(dir) {
+                Ok(()) => tracing::info!("devices.json: {plans} multicast plan(s) moved to flows"),
+                Err(e) => tracing::error!("ERROR cannot save devices.json: {e}"),
             }
         }
         if migrated > 0 {
@@ -732,13 +778,47 @@ impl Inventory {
     pub fn remove(&mut self, ids: &[String], flows: bool) -> Result<usize, String> {
         for id in ids {
             let d = self.get(id).ok_or("no such device")?;
-            if !flows && !d.flows.is_empty() {
+            if !flows && d.has_plan() {
                 return Err("this device has flows".into());
             }
         }
         let n = self.devices.len();
         self.devices.retain(|d| !ids.contains(&d.id));
         Ok(n - self.devices.len())
+    }
+
+    /// Où chercher les ports ouverts : chaque équipement vu depuis `window` ms, à son IP dans la
+    /// plage de gestion (celle de `mgmt`), sinon à sa première IP vue.
+    pub fn port_targets(
+        &self,
+        mgmt: Option<Ipv4Addr>,
+        now: u64,
+        window: u64,
+    ) -> Vec<(String, Ipv4Addr)> {
+        let range = mgmt.and_then(|ip| range_in(&self.ranges, &ip.to_string()));
+        self.devices
+            .iter()
+            .filter_map(|d| {
+                let mut ips: Vec<(Ipv4Addr, bool)> = d
+                    .addrs
+                    .iter()
+                    .filter(|a| a.seen > 0 && a.seen + window >= now)
+                    .filter_map(|a| a.ip.parse().ok())
+                    .map(|ip| (ip, range.is_some_and(|r| r.contains(ip))))
+                    .collect();
+                ips.sort_by_key(|&(ip, m)| (!m, u32::from(ip)));
+                ips.first().map(|&(ip, _)| (d.id.clone(), ip))
+            })
+            .collect()
+    }
+
+    /// Les ports ouverts trouvés ; les équipements non essayés gardent les leurs.
+    pub fn set_ports(&mut self, found: Vec<(String, Vec<crate::ports::OpenPort>)>) {
+        for (id, p) in found {
+            if let Some(d) = self.devices.iter_mut().find(|d| d.id == id) {
+                d.ports = p;
+            }
+        }
     }
 
     /// Le constructeur d'un équipement (d'après ses MAC).
@@ -957,14 +1037,18 @@ pub mod tests {
         assert_eq!((d.addrs[1].mode, d.addrs[1].seen), (Mode::Fixed, 5));
         assert_eq!(d.addrs[2].want, "192.168.20.31");
         assert_eq!(
-            (d.id2110, d.flows.len(), d.found[&Src::Dns].as_str()),
+            (d.id2110, d.mcast.len(), d.found[&Src::Dns].as_str()),
             (23, 1, "cam1")
         );
+        // Le plan d'avant (suites par partie) est repris en flux, sa copie gardée.
+        assert_eq!(d.mcast[0].video, Some(20));
+        assert!(d.flows.is_empty() && dir.join(OLD_PLAN_FILE).exists());
         assert_eq!(d.mac(), "08:00:46:a1:01:11");
         // Le fichier d'avant est gardé, le nouveau n'a plus d'interfaces.
         assert!(dir.join(OLD_FILE).exists());
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(text.contains("\"addrs\"") && !text.contains("\"ifs\""));
+        assert!(text.contains("\"mcast\"") && !text.contains("\"flows\""));
         // Chaque IP est dans la plage qui la contient.
         inv.learn_ranges(&ranges());
         let keys: Vec<String> = inv.devices[0].addrs.iter().map(|a| inv.key(a)).collect();
@@ -1221,7 +1305,7 @@ pub mod tests {
             ],
         );
         cam.id2110 = 23;
-        cam.flows = vec![crate::multicast::Run::new(20, 12)];
+        cam.mcast = vec![crate::multicast::Flow::full(1, "", 20, 30, false)];
         inv.devices.push(cam);
         let mut other = dev("cam2", &[("", "", "10.0.0.31")]);
         other.id2110 = 0;
@@ -1247,7 +1331,7 @@ pub mod tests {
             .iter()
             .find(|d| d.mac() == "08:00:46:a1:01:11")
             .unwrap();
-        assert!(!back.known && back.id2110 == 0 && back.flows.is_empty());
+        assert!(!back.known && back.id2110 == 0 && !back.has_plan());
     }
 
     #[test]
@@ -1390,5 +1474,47 @@ pub mod tests {
         assert_eq!(gaps_len(&inv.free(&own)["10.0.0.0/24"]), 250);
         inv.remove(&["cam2".into()], false).unwrap();
         assert_eq!(gaps_len(&inv.free(&own)["10.0.0.0/24"]), 251);
+    }
+
+    #[test]
+    fn where_to_look_for_ports() {
+        let mut inv = Inventory {
+            ranges: ranges(),
+            ..Inventory::default()
+        };
+        let mut cam = Device {
+            id: "cam".into(),
+            addrs: vec![
+                addr("aa:00:00:00:00:01", "192.168.10.21", ""),
+                addr("aa:00:00:00:00:02", "10.0.0.21", ""),
+            ],
+            ..Device::default()
+        };
+        let mut old = cam.clone();
+        old.id = "old".into();
+        old.addrs[0].seen = 0;
+        old.addrs[1].seen = 0;
+        cam.ports = vec![];
+        inv.devices = vec![cam, old];
+        let mgmt = Some(Ipv4Addr::new(10, 0, 0, 10));
+        let t = inv.port_targets(mgmt, 2000, 5000);
+        assert_eq!(t, vec![("cam".to_string(), Ipv4Addr::new(10, 0, 0, 21))]);
+        // Sans plage de gestion : la première IP vue.
+        let t = inv.port_targets(None, 2000, 5000);
+        assert_eq!(t[0].1, Ipv4Addr::new(10, 0, 0, 21));
+        let t = inv.port_targets(Some(Ipv4Addr::new(192, 168, 10, 10)), 2000, 5000);
+        assert_eq!(t[0].1, Ipv4Addr::new(192, 168, 10, 21));
+        // Vu il y a trop longtemps : rien.
+        assert!(inv.port_targets(mgmt, 10_000, 5000).is_empty());
+        let p = crate::ports::OpenPort {
+            ip: "10.0.0.21".into(),
+            port: 80,
+            service: "HTTP".into(),
+            web: Some("http".into()),
+        };
+        inv.set_ports(vec![("cam".into(), vec![p.clone()])]);
+        assert_eq!(inv.devices[0].ports, [p]);
+        let back: Inventory = serde_json::from_str(&serde_json::to_string(&inv).unwrap()).unwrap();
+        assert_eq!(back.devices[0].ports, inv.devices[0].ports);
     }
 }

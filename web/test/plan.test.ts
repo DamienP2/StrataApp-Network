@@ -1,41 +1,24 @@
-// npm test : le plan d'un émetteur en lignes (une par n° de flux), avec des trous.
+// npm test : le plan d'un émetteur par flux (vidéo, Audio 1, Audio 2, ANC) et la convention.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { byFlow, essence, lineName, perEssence } from '../src/plan.ts';
+import { ESS_KEYS, essOf, lineName, pattern, portOf } from '../src/plan.ts';
 
-const rows = [
-  { part: 20, n: 1 },
-  { part: 30, n: 1 },
-  { part: 30, n: 2 },
-  { part: 30, n: 3 },
-  { part: 22, n: 4 },
-  { part: 31, n: 4 },
-  { part: 43, n: 4 },
-];
-
-test('une ligne par numéro, une case par essence, les trous vides', () => {
-  assert.deepEqual([20, 22, 30, 31, 40, 41, 43].map(essence), [2, 2, 3, 3, 4, 4, 4]);
-  const all = byFlow(rows, [2, 3, 4]);
+test('les essences d\'un flux, une absente', () => {
+  const f = { video: 'v', audio: ['a1', null] as [string | null, string | null], anc: null };
   assert.deepEqual(
-    all.map((l) => [l.n, Object.keys(l.cells).join('')]),
-    [
-      [1, '23'],
-      [2, '3'],
-      [3, '3'],
-      [4, '234'],
-    ],
+    ESS_KEYS.map((k) => essOf(f, k)),
+    ['v', 'a1', null, null],
   );
-  assert.equal(all[3].cells[2].part, 22);
-  // L'onglet d'une essence : seulement ses lignes.
-  assert.deepEqual(
-    byFlow(rows, [2]).map((l) => l.n),
-    [1, 4],
-  );
-  assert.deepEqual(byFlow(rows, [4]).map((l) => l.n), [4]);
-  assert.deepEqual(perEssence(rows), { 2: 2, 3: 4, 4: 1 });
 });
 
-test('le nom des lignes ajoutées', () => {
+test('la convention : le motif, le port par norme', () => {
+  const c = { prefix: 239, ports: { 20: 20000, 30: 5004 } as Record<string, number> };
+  assert.equal(pattern(c), '239.{E}{R}.{ID}.{F}');
+  assert.equal(portOf(c, 30), 5004);
+  assert.equal(portOf(c, 40), 40000);
+});
+
+test('le nom des flux ajoutés', () => {
   assert.equal(lineName('Caméra', 1, 0), 'Caméra');
   assert.equal(lineName(' Caméra ', 3, 2), 'Caméra 3');
   assert.equal(lineName('  ', 3, 0), '');

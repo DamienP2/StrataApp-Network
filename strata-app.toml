@@ -1,6 +1,6 @@
 id = "network"
 name = "Strata Network"
-version = "0.4.1"
+version = "0.5.0"
 icon = "network"
 port = 8110
 access = "/strata/access"

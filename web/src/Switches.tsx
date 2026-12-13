@@ -5,7 +5,8 @@ import { Empty, Field, Modal, Segmented, confirmDialog, t, toast } from '@strata
 import { api } from './api';
 import { friendly } from './errors';
 import { usePoll } from './poll';
-import type { Me, Port, Role, Side, SwEvent, SwitchFull, SwitchSum } from './types';
+import { ESS_LABEL } from './plan';
+import type { McastGroup, Me, Port, Role, Side, SwEvent, SwitchFull, SwitchSum } from './types';
 import { BottomTabs, Dot, Kpi, SwitchIcon, clock, gbps, speedText, uptime } from './ui';
 
 type Tab = 'ports' | 'mc' | 'ptp' | 'log';
@@ -16,8 +17,10 @@ function portNo(name: string): string {
   return name.split('/').slice(1).join('/') || name;
 }
 
-function family(part: number): string {
-  return part < 30 ? t('Video') : part < 40 ? t('Audio') : t('Data');
+/** L'essence du plan d'un groupe : « Mélangeur · Flux 2 · Audio 1 », « … · 2110-41 » hors flux. */
+function flowText(f: NonNullable<McastGroup['flow']>): string {
+  if (f.slot === 'extra') return `${f.name} · 2110-${f.part}`;
+  return `${f.name} · ${t('Flow')} ${f.n} · ${t(ESS_LABEL[f.slot])}`;
 }
 
 function eventText(e: SwEvent): string {
@@ -195,7 +198,7 @@ function SwitchView({ s, tab, me, port, onPort, onEdit }: { s: SwitchFull; tab: 
           {s.mcast.map((g) => (
             <tr key={`${g.group}-${g.vlan}-${g.source}`}>
               <td className="nw-mono">{g.group}</td>
-              <td>{g.flow ? `${g.flow.name} · ${family(g.flow.part)} ${g.flow.n}` : !g.convention ? <span className="nw-tag warn">{t('Out of convention')}</span> : <span className="nw-tag">{t('Out of plan')}</span>}</td>
+              <td>{g.flow ? flowText(g.flow) : !g.convention ? <span className="nw-tag warn">{t('Out of convention')}</span> : <span className="nw-tag">{t('Out of plan')}</span>}</td>
               <td className="nw-mono">{g.source ?? '—'}</td>
               <td className="nw-mono">{g.iif || '—'}</td>
               <td className="nw-mono nw-t2">{g.ports.join(', ')}</td>

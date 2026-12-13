@@ -70,6 +70,11 @@ pub fn has_media(shared: &Value) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
+/// L'adresse de gestion du serveur (sa plage : celle où chercher les ports des équipements).
+pub fn management_ip(shared: &Value) -> Option<Ipv4Addr> {
+    shared["network"]["management"]["ip"].as_str()?.parse().ok()
+}
+
 /// Un flux ST 2110 du Core.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CoreFlow {
@@ -147,6 +152,7 @@ mod tests {
             ]
         });
         assert!(has_media(&v));
+        assert_eq!(management_ip(&v), Some(Ipv4Addr::new(10, 0, 0, 10)));
         assert!(!has_media(
             &json!({"network": {"media1": {"interface": ""}}})
         ));
