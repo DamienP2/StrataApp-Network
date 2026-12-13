@@ -257,6 +257,9 @@ body { background: var(--bg); }
 .nw-plan td .nw-dot { margin-left: 5px; }
 .nw-plan .nw-fname { min-width: 104px; }
 .nw-plan tr.nw-still { cursor: default; }
+.nw-plan .nw-manual { color: var(--text-3); margin-left: 5px; vertical-align: -1px; }
+.nw-corelink { color: var(--text-3); font-size: 12px; text-decoration: none; }
+.nw-corelink:hover { color: var(--text); }
 .nw-chip-sw { display: inline-flex; align-items: center; gap: 10px; min-height: var(--h-control); }
 
 /* Équipements : ports ouverts, page web */

@@ -225,11 +225,14 @@ export interface Ess {
   part: number;
   /** Son n° dans l'essence (le 4e octet, au-delà de 254 sur l'ID suivant). */
   f: number;
-  a: string;
-  b: string;
+  /** null : pas envoyée sur ce réseau (un flux du Core). */
+  a: string | null;
+  b: string | null;
   port: number;
   usedBy: string[];
   seen: boolean;
+  /** Une adresse du Core saisie à la main, hors de la convention. */
+  manual?: boolean;
 }
 
 /** Un flux d'un émetteur, comme dans le Core : une vidéo, deux audios, l'ANC (activable). */
@@ -254,6 +257,8 @@ export interface Emitter extends Omit<PickItem, 'id'> {
   count: number;
   /** Ses écarts. */
   gaps: number;
+  /** L'émetteur du Core : ses flux envoyés, réglés dans le Core (lecture seule). */
+  core: boolean;
 }
 
 export interface Proposal {
@@ -283,7 +288,12 @@ export type Problem =
 
 export interface Mcast {
   emitters: Emitter[];
+  /** La convention du Core (par défaut s'il ne répond pas). */
   convention: Convention;
+  /** Son motif : « 239.{E}{R}.{ID}.{F} ». */
+  pattern: string;
+  /** Lue du Core. */
+  fromCore: boolean;
   problems: Problem[];
   deviations: Deviation[];
   total: number;
@@ -312,4 +322,6 @@ export interface Convention {
   ports: Record<string, number>;
   /** La plage des ID d'équipement. */
   ids: [number, number];
+  /** L'ID du Core (ses flux envoyés). */
+  core: number;
 }

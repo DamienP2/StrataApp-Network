@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    core::CoreFlow,
+    core::{CoreConv, CoreFlow},
     inventory::{Device, Inventory},
     multicast::{self, Conv, Emitter, Ess, Slot},
     switches::Side,
@@ -26,16 +26,87 @@ pub fn emitter_of(d: &Device) -> Emitter {
     }
 }
 
-/// Les émetteurs de l'inventaire.
-pub fn emitters(inv: &Inventory) -> Vec<Emitter> {
+/// Les émetteurs de l'inventaire ; celui du Core (ses flux envoyés, s'il répond) à la place de
+/// l'équipement du serveur.
+pub fn emitters(inv: &Inventory, core: Option<&Emitter>) -> Vec<Emitter> {
     let mut v: Vec<Emitter> = inv
         .devices
         .iter()
         .filter(|d| d.st2110 && d.id2110 > 0)
+        .filter(|d| core.is_none_or(|c| c.key != d.id))
         .map(emitter_of)
+        .chain(core.cloned())
         .collect();
     v.sort_by_key(|e| e.id);
     v
+}
+
+/// L'émetteur du Core : l'équipement `key` du serveur, l'ID du Core, ses flux envoyés (une ANC
+/// coupée n'en est pas).
+pub fn core_emitter(key: &str, name: &str, cc: &CoreConv) -> Emitter {
+    let flows = cc
+        .senders
+        .iter()
+        .filter(|s| s.n > 0)
+        .map(|s| {
+            let part = |slot: &str| {
+                s.essences
+                    .iter()
+                    .find(|x| x.slot == slot && (x.a.is_some() || x.b.is_some()))
+            };
+            multicast::Flow {
+                n: s.n,
+                name: s.name.clone(),
+                video: part("video").map(|x| x.part),
+                audio: [part("audio1").map(|x| x.part), part("audio2").map(|x| x.part)],
+                anc: part("anc").is_some_and(|x| x.used),
+            }
+        })
+        .collect();
+    Emitter {
+        key: key.to_string(),
+        name: name.to_string(),
+        id: cc.convention.core,
+        flows,
+        extras: Vec::new(),
+    }
+}
+
+/// Les flux envoyés du Core pour l'interface, tels que le Core les envoie (une adresse saisie à
+/// la main : `manual`).
+pub fn core_flows_view(
+    cc: &CoreConv,
+    used: &HashMap<Ipv4Addr, Vec<String>>,
+    seen: &BTreeSet<Ipv4Addr>,
+) -> Vec<Value> {
+    let mut senders: Vec<&crate::core::Sender> = cc.senders.iter().filter(|s| s.n > 0).collect();
+    senders.sort_by_key(|s| s.n);
+    senders
+        .into_iter()
+        .map(|s| {
+            let get = |slot: &str, k: Slot| {
+                let Some(x) = s.essences.iter().find(|x| x.slot == slot) else {
+                    return Value::Null;
+                };
+                if slot == "anc" && !x.used {
+                    return Value::Null;
+                }
+                let ips: Vec<Ipv4Addr> = [x.a, x.b].into_iter().flatten().map(|a| a.0).collect();
+                let mut used_by: Vec<String> = Vec::new();
+                for u in ips.iter().flat_map(|ip| used.get(ip).into_iter().flatten()) {
+                    if !used_by.contains(u) {
+                        used_by.push(u.clone());
+                    }
+                }
+                json!({ "part": x.part, "f": multicast::f_of(k, s.n), "a": x.a.map(|a| a.0), "b": x.b.map(|b| b.0),
+                        "port": x.a.or(x.b).map_or(0, |a| a.1), "usedBy": used_by,
+                        "seen": ips.iter().any(|ip| seen.contains(ip)), "manual": x.manual })
+            };
+            json!({ "n": s.n, "name": s.name, "video": get("video", Slot::Video),
+                    "audio": [get("audio1", Slot::Audio1), get("audio2", Slot::Audio2)], "anc": get("anc", Slot::Anc),
+                    "enabled": s.enabled })
+        })
+        .collect()
 }
 
 /// Les flux du Core par adresse (A ou B).
@@ -146,6 +217,7 @@ pub struct Proposal {
 /// Les écarts des groupes vus.
 pub fn deviations(
     c: &Conv,
+    prev: Option<&Conv>,
     inv: &Inventory,
     plan: &[Emitter],
     seen: &[SeenGroup],
@@ -162,6 +234,56 @@ pub fn deviations(
         e.0 = e.0.or(g.source);
         if !e.2.contains(&g.switch) {
             e.2.push(g.switch.clone());
+        }
+    }
+    // Une adresse de la convention d'avant (changée dans le Core) : la même essence du plan,
+    // à proposer à sa nouvelle adresse, comme une réattribution.
+    type Moved = (Vec<Ipv4Addr>, Vec<Ipv4Addr>, Vec<String>, bool);
+    let mut moved: BTreeMap<(String, u8, u32), Moved> = BTreeMap::new();
+    if let Some(p) = prev.filter(|p| *p != c) {
+        off.retain(|ip, (_, _, switches)| {
+            let Some((e, x)) = multicast::find(p, plan, *ip) else {
+                return true;
+            };
+            let m = moved.entry((e.key.clone(), x.part, x.f)).or_default();
+            if p.parse(*ip).is_ok_and(|q| q.net == 2) {
+                m.1.push(*ip);
+            } else {
+                m.0.push(*ip);
+            }
+            for s in switches.iter() {
+                if !m.2.contains(s) {
+                    m.2.push(s.clone());
+                }
+            }
+            m.3 |= c.parse(*ip).is_err();
+            false
+        });
+    }
+    let mut out = Vec::new();
+    for ((key, part, f), (a, b, switches, off_conv)) in moved {
+        let Some(e) = plan.iter().find(|e| e.key == key) else {
+            continue;
+        };
+        let proposal = c.address(e.id, part, f).ok().map(|x| Proposal {
+            n: f,
+            a: x.a,
+            b: x.b,
+            port: x.port,
+            in_plan: true,
+        });
+        for k in 0..a.len().max(b.len()) {
+            out.push(Deviation {
+                device: Some(key.clone()),
+                name: inv.get(&key).map_or(e.name.clone(), |d| d.label().to_string()),
+                part: Some(part),
+                seen_a: a.get(k).copied(),
+                seen_b: b.get(k).copied(),
+                seen_port: None,
+                switches: switches.clone(),
+                reason: if off_conv { "convention" } else { "plan" }.into(),
+                proposal: proposal.clone(),
+            });
         }
     }
     let core_of = |ip: Ipv4Addr| {
@@ -258,7 +380,6 @@ pub fn deviations(
             e.4 = reason.into();
         }
     }
-    let mut out = Vec::new();
     for ((dev, part), (a, b, switches, port, reason)) in by {
         let device = dev.filter(|d| !d.starts_with('?'));
         let d = device.as_ref().and_then(|id| inv.get(id));
@@ -427,7 +548,7 @@ mod tests {
     #[test]
     fn rows_and_usage() {
         let inv = inv();
-        let plan = emitters(&inv);
+        let plan = emitters(&inv, None);
         assert_eq!(plan.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 23, 70]);
         let core = vec![CoreFlow {
             id: "c".into(),
@@ -457,7 +578,7 @@ mod tests {
     #[test]
     fn gaps() {
         let inv = inv();
-        let plan = emitters(&inv);
+        let plan = emitters(&inv, None);
         let seen = vec![
             // Dans le plan : rien.
             g("239.21.23.1", None, Side::A),
@@ -478,7 +599,7 @@ mod tests {
             red: Some((ip("239.10.2.1"), 5004)),
             blue: Some((ip("239.11.2.1"), 5004)),
         }];
-        let d = deviations(&Conv::default(), &inv, &plan, &seen, &core);
+        let d = deviations(&Conv::default(), None, &inv, &plan, &seen, &core);
         assert_eq!(d.len(), 3, "{d:#?}");
         let enc = d
             .iter()
@@ -523,15 +644,96 @@ mod tests {
     #[test]
     fn proposal_beyond_the_plan() {
         let inv = inv();
-        let plan = emitters(&inv);
+        let plan = emitters(&inv, None);
         // CAM 1 : son flux vidéo est vu ; un 2e flux vidéo vu hors plan → le flux 2, à ajouter.
         let seen = vec![
             g("239.21.23.1", None, Side::A),
             g("239.21.23.2", Some("192.168.10.31"), Side::A),
         ];
-        let d = deviations(&Conv::default(), &inv, &plan, &seen, &[]);
+        let d = deviations(&Conv::default(), None, &inv, &plan, &seen, &[]);
         assert_eq!(d.len(), 1);
         let p = d[0].proposal.clone().unwrap();
         assert_eq!((p.a, p.n, p.in_plan), (ip("239.21.23.2"), 2, false));
+    }
+
+    #[test]
+    fn the_core_emitter() {
+        let mut inv = inv();
+        // L'équipement du serveur avait son plan dans Network : le Core le remplace.
+        inv.devices.push(Device {
+            id: "srv".into(),
+            name: "Strata".into(),
+            st2110: true,
+            id2110: 9,
+            mcast: vec![Flow::full(1, "", 20, 30, true)],
+            ..Device::default()
+        });
+        let cc = CoreConv::of(&crate::core::tests::sample()).unwrap();
+        let core = core_emitter("srv", "Strata", &cc);
+        assert_eq!((core.id, core.flows.len()), (5, 1));
+        // L'ANC coupée n'est pas dans le plan ; ses adresses restent au Core.
+        assert_eq!(
+            core.flows[0],
+            Flow {
+                n: 1,
+                name: "PGM".into(),
+                ..Flow::full(1, "", 20, 30, false)
+            }
+        );
+        let plan = emitters(&inv, Some(&core));
+        let ids: Vec<(&str, u32)> = plan.iter().map(|e| (e.key.as_str(), e.id)).collect();
+        assert_eq!(ids, [("gfx", 2), ("srv", 5), ("cam1", 23), ("enc", 70)]);
+        // Les flux tels que le Core les envoie : l'adresse saisie à la main, sans B.
+        let seen: BTreeSet<Ipv4Addr> = [ip("239.10.9.9")].into_iter().collect();
+        let v = core_flows_view(&cc, &HashMap::new(), &seen);
+        assert_eq!(v.len(), 1);
+        let f = &v[0];
+        assert_eq!((&f["name"], &f["video"]["a"], &f["video"]["port"]), (&json!("PGM"), &json!("239.21.5.1"), &json!(20000)));
+        assert!(f["audio"][0]["b"].is_null());
+        assert_eq!(
+            (&f["audio"][1]["a"], &f["audio"][1]["manual"], &f["audio"][1]["seen"], &f["audio"][1]["f"]),
+            (&json!("239.10.9.9"), &json!(true), &json!(true), &json!(2))
+        );
+        assert!(f["anc"].is_null());
+    }
+
+    #[test]
+    fn a_new_convention_shows_gaps() {
+        let inv = inv();
+        let plan = emitters(&inv, None);
+        // Les switchs voient les flux de CAM 1 à leurs adresses d'avant.
+        let seen = vec![
+            g("239.21.23.1", Some("192.168.10.31"), Side::A),
+            g("239.31.23.1", Some("192.168.10.31"), Side::A),
+        ];
+        assert!(deviations(&Conv::default(), None, &inv, &plan, &seen, &[]).is_empty());
+        // Le Core change le préfixe : ces flux sortent de la convention, l'adresse nouvelle est
+        // proposée (déjà dans le plan).
+        let c = Conv {
+            prefix: 238,
+            ..Conv::default()
+        };
+        let d = deviations(&c, Some(&Conv::default()), &inv, &plan, &seen, &[]);
+        assert_eq!(d.len(), 2, "{d:#?}");
+        assert!(d.iter().all(|x| x.reason == "convention"));
+        let v = d.iter().find(|x| x.part == Some(20)).unwrap();
+        let p = v.proposal.clone().unwrap();
+        assert_eq!((p.a, p.in_plan), (ip("238.21.23.1"), true));
+        assert_eq!(v.device.as_deref(), Some("cam1"));
+        // Sans la convention d'avant : hors convention, sans proposition.
+        let d = deviations(&c, None, &inv, &plan, &seen, &[]);
+        assert!(d.iter().all(|x| x.proposal.is_none()));
+        // Un autre E pour l'audio : l'audio vu sort du plan.
+        let c = Conv {
+            e: multicast::Digits {
+                audio: 5,
+                ..multicast::Digits::default()
+            },
+            ..Conv::default()
+        };
+        let d = deviations(&c, Some(&Conv::default()), &inv, &plan, &seen, &[]);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].device.as_deref(), Some("cam1"));
+        assert_eq!(d[0].proposal.clone().unwrap().a, ip("239.51.23.1"));
     }
 }

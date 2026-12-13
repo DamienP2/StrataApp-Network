@@ -31,6 +31,12 @@ enum St {
     New,
 }
 
+/// Une adresse des flux envoyés du Core saisie à la main : (ID, norme, F, A, B).
+const MANUAL: (u32, u8, u32, &str, &str) = (1, 30, 4, "239.31.1.200", "239.32.1.200");
+
+/// Les flux envoyés du Core simulé.
+const CORE_SENDERS: [&str; 4] = ["PGM", "Clean", "Retour", "Multiview"];
+
 /// Les flux nommés du plan de démonstration.
 fn names_of(device: &str) -> BTreeMap<u32, String> {
     let v: &[&str] = match device {
@@ -724,6 +730,13 @@ impl World {
                         (_, 4, _) => sub(&["Strata strata-01"]),
                         _ => sub(&["Strata strata-01"]),
                     };
+                    // Une adresse du Core saisie à la main.
+                    let ip = match MANUAL {
+                        (id, part, f, a, b) if d.id == id && fl.part == part && fl.f == f => {
+                            if net == N::A { a } else { b }.parse().unwrap()
+                        }
+                        _ => ip,
+                    };
                     g.push((ip, group_rate(fl.part), i, subs));
                 }
             }
@@ -919,6 +932,51 @@ impl World {
             }
         }
         out
+    }
+
+    /// La convention du Core simulé (`/api/hardware/convention`) : la convention par défaut, les
+    /// flux envoyés du serveur (ID 1), l'un avec une adresse saisie à la main.
+    pub fn convention(&self) -> crate::core::CoreConv {
+        let c = multicast::Conv::default();
+        let (flows, _) = DEVICES[0].plan();
+        let senders: Vec<Value> = flows
+            .iter()
+            .map(|fl| {
+                let id = format!("out{}", fl.n);
+                let slots = [
+                    ("video", fl.video, multicast::Slot::Video, true),
+                    ("audio1", fl.audio[0], multicast::Slot::Audio1, true),
+                    ("audio2", fl.audio[1], multicast::Slot::Audio2, true),
+                    ("anc", Some(40), multicast::Slot::Anc, fl.anc),
+                ];
+                let essences: Vec<Value> = slots
+                    .iter()
+                    .filter_map(|&(slot, part, k, used)| {
+                        let part = part?;
+                        let f = multicast::f_of(k, fl.n);
+                        let x = c.address(c.core, part, f).ok()?;
+                        let manual = (MANUAL.0, MANUAL.1, MANUAL.2) == (c.core, part, f);
+                        let (a, b) = if manual {
+                            (MANUAL.3.to_string(), MANUAL.4.to_string())
+                        } else {
+                            (x.a.to_string(), x.b.to_string())
+                        };
+                        Some(json!({ "id": format!("{id}-{slot}"), "slot": slot, "part": part,
+                                     "a": format!("{a}:{}", x.port), "b": format!("{b}:{}", x.port),
+                                     "used": used, "manual": manual }))
+                    })
+                    .collect();
+                let name = CORE_SENDERS.get(fl.n as usize - 1).copied().unwrap_or("");
+                json!({ "group": id, "name": name, "n": fl.n, "enabled": true, "essences": essences })
+            })
+            .collect();
+        crate::core::CoreConv::of(&json!({
+            "convention": c,
+            "pattern": c.pattern(),
+            "senders": senders,
+            "revision": "demo",
+        }))
+        .unwrap_or_default()
     }
 
     /// Les flux du Core simulé (`/api/hardware/shared`).

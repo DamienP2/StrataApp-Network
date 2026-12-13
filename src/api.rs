@@ -271,16 +271,24 @@ struct AddrIn {
     mode: Mode,
 }
 
-/// L'ID d'un autre émetteur que ces ID recouvrent.
-fn id_taken(inv: &Inventory, me: &str, ids: std::ops::RangeInclusive<u32>) -> Option<u32> {
-    let plan = plan::emitters(inv);
+/// L'émetteur du Core (ses flux envoyés), quand le Core répond.
+type CoreEm<'a> = Option<&'a multicast::Emitter>;
+
+/// L'ID d'un autre émetteur (le Core compris) que ces ID recouvrent.
+fn id_taken(
+    inv: &Inventory,
+    core: CoreEm,
+    me: &str,
+    ids: std::ops::RangeInclusive<u32>,
+) -> Option<u32> {
+    let plan = plan::emitters(inv, core);
     ids.into_iter().find(|id| {
         plan.iter()
             .any(|e| e.key != me && e.reserved().contains(id))
     })
 }
 
-fn apply(d: &mut Device, b: DeviceIn, inv: &Inventory) -> Result<(), String> {
+fn apply(d: &mut Device, b: DeviceIn, inv: &Inventory, core: CoreEm) -> Result<(), String> {
     for a in &b.addrs {
         let ip = a.want.trim();
         if !ip.is_empty() && ip.parse::<Ipv4Addr>().is_err() {
@@ -293,7 +301,7 @@ fn apply(d: &mut Device, b: DeviceIn, inv: &Inventory) -> Result<(), String> {
     if b.st2110 && b.id2110 > 0 {
         let mut e = plan::emitter_of(d);
         e.id = b.id2110;
-        if let Some(id) = id_taken(inv, &d.id, e.reserved()) {
+        if let Some(id) = id_taken(inv, core, &d.id, e.reserved()) {
             return Err(format!("ID {id} already taken"));
         }
     }
@@ -369,7 +377,8 @@ async fn create_device(
             first: now_ms(),
             ..Device::default()
         };
-        apply(&mut d, b, &inv).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        let core = s.core_emitter(&inv);
+        apply(&mut d, b, &inv, core.as_ref()).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
         if let Some(m) = Some(d.mac().to_string()).filter(|m| !m.is_empty()) {
             if inv
                 .devices
@@ -404,7 +413,8 @@ async fn update_device(
             .position(|d| d.id == id)
             .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such device"))?;
         let mut d = inv.devices[i].clone();
-        apply(&mut d, b, &inv).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        let core = s.core_emitter(&inv);
+        apply(&mut d, b, &inv, core.as_ref()).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
         inv.devices[i] = d;
     }
     s.save_inv();
@@ -540,7 +550,8 @@ async fn switches(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>>
 
 /// Le plan, en émetteurs.
 fn plan_of(s: &App) -> Vec<multicast::Emitter> {
-    plan::emitters(&s.inv.read().unwrap())
+    let inv = s.inv.read().unwrap();
+    plan::emitters(&inv, s.core_emitter(&inv).as_ref())
 }
 
 async fn switch(
@@ -557,6 +568,20 @@ async fn switch(
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such switch"))?;
     let plan = plan_of(&s);
     let conv = s.convention();
+    // Les adresses des flux envoyés du Core (même saisies à la main) : leur émetteur.
+    let core_named: HashMap<Ipv4Addr, Value> = s
+        .core_conv()
+        .map(|cc| {
+            let name = plan
+                .iter()
+                .find(|e| e.id == cc.convention.core && s.is_core_key(&e.key))
+                .map_or("Strata".to_string(), |e| e.name.clone());
+            cc.addresses()
+                .into_iter()
+                .map(|(ip, f, x)| (ip, json!({ "name": name, "part": x.part, "n": f.n, "slot": x.slot })))
+                .collect()
+        })
+        .unwrap_or_default();
     // Les noms des équipements, par MAC.
     let (by_mac, by_ip) = {
         let inv = s.inv.read().unwrap();
@@ -622,8 +647,14 @@ async fn switch(
         .groups
         .iter()
         .map(|g| {
-            let flow = multicast::find(&conv, &plan, g.group)
-                .map(|(e, x)| json!({ "name": e.name, "part": x.part, "n": x.flow, "slot": x.slot }));
+            let flow = core_named
+                .get(&g.group)
+                .cloned()
+                .or_else(|| {
+                    multicast::find(&conv, &plan, g.group).map(
+                        |(e, x)| json!({ "name": e.name, "part": x.part, "n": x.flow, "slot": x.slot }),
+                    )
+                });
             json!({ "group": g.group, "vlan": g.vlan, "source": g.source, "iif": g.iif, "ports": g.ports, "flow": flow,
                     "convention": conv.parse(g.group).is_ok() })
         })
@@ -862,14 +893,28 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     let used = plan::usage(&core_flows);
     let seen = seen_groups(&s);
     let seen_set: BTreeSet<Ipv4Addr> = seen.iter().map(|g| g.group).collect();
+    let cc = s.core_conv();
     let inv = s.inv.read().unwrap();
-    let em = plan::emitters(&inv);
-    let gaps = plan::deviations(&c, &inv, &em, &seen, &core_flows);
+    let core = s.core_emitter(&inv);
+    let em = plan::emitters(&inv, core.as_ref());
+    // Les adresses des flux envoyés du Core (même saisies à la main) sont dans le plan.
+    let core_addrs: BTreeSet<Ipv4Addr> = cc
+        .as_ref()
+        .map(|cc| cc.addresses().into_iter().map(|x| x.0).collect())
+        .unwrap_or_default();
+    let mut seen = seen;
+    seen.retain(|g| !core_addrs.contains(&g.group));
+    let prev = s.previous_convention();
+    let gaps = plan::deviations(&c, prev.as_ref(), &inv, &em, &seen, &core_flows);
     let emitters: Vec<Value> = em
         .iter()
         .map(|e| {
             let r = e.reserved();
-            let (flows, extras) = plan::flows_view(&c, e, &used, &seen_set);
+            let is_core = core.as_ref().is_some_and(|x| x.key == e.key);
+            let (flows, extras) = match (&cc, is_core) {
+                (Some(cc), true) => (plan::core_flows_view(cc, &used, &seen_set), Vec::new()),
+                _ => plan::flows_view(&c, e, &used, &seen_set),
+            };
             let mut v = inv.get(&e.key).map(pick_view).unwrap_or_else(|| json!({}));
             v["device"] = json!(e.key);
             v["name"] = json!(e.name);
@@ -879,6 +924,7 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
             v["flows"] = json!(flows);
             v["extras"] = json!(extras);
             v["count"] = json!(e.count());
+            v["core"] = json!(is_core);
             v["gaps"] = json!(gaps
                 .iter()
                 .filter(|g| g.device.as_deref() == Some(e.key.as_str()))
@@ -887,13 +933,17 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
         })
         .collect();
     let taken: BTreeSet<u32> = em.iter().flat_map(|e| e.reserved()).collect();
-    let free = (c.ids[0].max(1)..=c.ids[1].min(254))
-        .find(|i| !taken.contains(i))
-        .unwrap_or(0);
-    let candidates: Vec<Value> = candidates(&inv).into_iter().map(pick_view).collect();
+    let free = c.id_range().find(|i| !taken.contains(i)).unwrap_or(0);
+    let candidates: Vec<Value> = candidates(&inv)
+        .into_iter()
+        .filter(|d| core.as_ref().is_none_or(|x| x.key != d.id))
+        .map(pick_view)
+        .collect();
     Ok(Json(json!({
         "emitters": emitters,
         "convention": c,
+        "pattern": cc.as_ref().map_or_else(|| multicast::Conv::default().pattern(), |x| x.pattern.clone()),
+        "fromCore": cc.is_some(),
         "problems": multicast::validate(&c, &em),
         "deviations": gaps,
         "total": em.iter().map(|e| e.flows.len()).sum::<usize>(),
@@ -960,23 +1010,46 @@ impl NewFlows {
 
 /// Ce qui empêche un émetteur d'avoir ce plan : un ID hors de la plage (400), un ID pris par un
 /// autre émetteur (409).
-fn plan_fits(c: &multicast::Conv, inv: &Inventory, e: &multicast::Emitter) -> ApiResult<()> {
+fn plan_fits(
+    c: &multicast::Conv,
+    inv: &Inventory,
+    core: CoreEm,
+    e: &multicast::Emitter,
+) -> ApiResult<()> {
+    let out = |id: u32| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!("ID {id} out of {}-{}", c.ids[0], c.ids[1]),
+        )
+    };
     for x in e.essences() {
         if let Err(multicast::ConvError::Id(id)) = c.address(e.id, x.part, x.f) {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                format!("ID {id} out of {}-{}", c.ids[0], c.ids[1]),
-            ));
+            return Err(out(id));
         }
     }
-    if let Some(id) = id_taken(inv, &e.key, e.reserved()) {
+    if let Some(id) = e.reserved().find(|i| !c.id_range().contains(i)) {
+        return Err(out(id));
+    }
+    if let Some(id) = id_taken(inv, core, &e.key, e.reserved()) {
         return Err(err(StatusCode::CONFLICT, format!("ID {id} already taken")));
     }
     Ok(())
 }
 
-/// L'émetteur d'un équipement qui a un ID ST 2110.
-fn emitter_in(inv: &Inventory, device: &str) -> ApiResult<multicast::Emitter> {
+/// Refusé pour l'émetteur du Core : ses flux se règlent dans le Core.
+fn not_core(core: CoreEm, device: &str) -> ApiResult<()> {
+    if core.is_some_and(|x| x.key == device) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "the senders of the Core are set in the Core",
+        ));
+    }
+    Ok(())
+}
+
+/// L'émetteur d'un équipement qui a un ID ST 2110 (pas celui du Core).
+fn emitter_in(inv: &Inventory, core: CoreEm, device: &str) -> ApiResult<multicast::Emitter> {
+    not_core(core, device)?;
     let d = inv
         .get(device)
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such device"))?;
@@ -994,10 +1067,11 @@ fn emitter_in(inv: &Inventory, device: &str) -> ApiResult<multicast::Emitter> {
 fn preview_of(
     c: &multicast::Conv,
     inv: &Inventory,
+    core: CoreEm,
     device: &str,
     b: &NewFlows,
 ) -> ApiResult<Value> {
-    let e = emitter_in(inv, device)?;
+    let e = emitter_in(inv, core, device)?;
     let new = b
         .flows(&e)
         .map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
@@ -1020,7 +1094,7 @@ fn preview_of(
             Err(x) => return Err(err(StatusCode::BAD_REQUEST, x.to_string())),
         }
     }
-    let plan = plan::emitters(inv);
+    let plan = plan::emitters(inv, core);
     let clash: Vec<u32> = ids
         .iter()
         .copied()
@@ -1085,17 +1159,24 @@ async fn preview(
         anc: q.anc,
         name: String::new(),
     };
-    preview_of(&c, &inv, &q.device, &b).map(Json)
+    let core = s.core_emitter(&inv);
+    preview_of(&c, &inv, core.as_ref(), &q.device, &b).map(Json)
 }
 
 /// Ajoute des flux à un émetteur, si leurs adresses sont libres.
-fn add_to(c: &multicast::Conv, inv: &mut Inventory, device: &str, b: &NewFlows) -> ApiResult<u32> {
-    let mut e = emitter_in(inv, device)?;
+fn add_to(
+    c: &multicast::Conv,
+    inv: &mut Inventory,
+    core: CoreEm,
+    device: &str,
+    b: &NewFlows,
+) -> ApiResult<u32> {
+    let mut e = emitter_in(inv, core, device)?;
     let new = b
         .flows(&e)
         .map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     e.flows.extend(new.iter().cloned());
-    plan_fits(c, inv, &e)?;
+    plan_fits(c, inv, core, &e)?;
     let d = inv.devices.iter_mut().find(|x| x.id == device).unwrap();
     d.mcast.extend(new.iter().cloned());
     d.mcast.sort_by_key(|f| f.n);
@@ -1119,7 +1200,8 @@ async fn add_flows(
     let n = {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
-        add_to(&c, &mut inv, &b.device, &b.flows)?
+        let core = s.core_emitter(&inv);
+        add_to(&c, &mut inv, core.as_ref(), &b.device, &b.flows)?
     };
     s.save_inv();
     Ok(Json(json!({ "added": n })))
@@ -1168,6 +1250,7 @@ async fn put_flow(
     {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
+        not_core(s.core_emitter(&inv).as_ref(), &device)?;
         let d = inv
             .devices
             .iter_mut()
@@ -1189,6 +1272,7 @@ async fn delete_flow(
     {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
+        not_core(s.core_emitter(&inv).as_ref(), &device)?;
         let d = inv
             .devices
             .iter_mut()
@@ -1221,10 +1305,12 @@ async fn add_emitter(
     {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
+        let core = s.core_emitter(&inv);
+        not_core(core.as_ref(), &b.device)?;
         let d = inv
             .get(&b.device)
             .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such device"))?;
-        if !(c.ids[0].max(1)..=c.ids[1].min(254)).contains(&b.id) {
+        if !c.id_range().contains(&b.id) {
             return Err(err(
                 StatusCode::BAD_REQUEST,
                 format!("ID {} out of {}-{}", b.id, c.ids[0], c.ids[1]),
@@ -1232,7 +1318,7 @@ async fn add_emitter(
         }
         let mut e = plan::emitter_of(d);
         e.id = b.id;
-        plan_fits(&c, &inv, &e)?;
+        plan_fits(&c, &inv, core.as_ref(), &e)?;
         let d = inv.devices.iter_mut().find(|x| x.id == b.device).unwrap();
         d.st2110 = true;
         d.id2110 = b.id;
@@ -1265,9 +1351,11 @@ struct EmitterEdit {
 fn emitter_edit(
     c: &multicast::Conv,
     inv: &Inventory,
+    core: CoreEm,
     device: &str,
     id: u32,
 ) -> ApiResult<Value> {
+    not_core(core, device)?;
     let d = inv
         .get(device)
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such device"))?;
@@ -1276,13 +1364,13 @@ fn emitter_edit(
         id,
         ..old.clone()
     };
-    if !(c.ids[0].max(1)..=c.ids[1].min(254)).contains(&id) {
+    if !c.id_range().contains(&id) {
         return Err(err(
             StatusCode::BAD_REQUEST,
             format!("ID {id} out of {}-{}", c.ids[0], c.ids[1]),
         ));
     }
-    plan_fits(c, inv, &new)?;
+    plan_fits(c, inv, core, &new)?;
     let moved = old
         .essences()
         .iter()
@@ -1307,7 +1395,8 @@ async fn edit_emitter(
     let summary = {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
-        let summary = emitter_edit(&c, &inv, &device, b.id)?;
+        let core = s.core_emitter(&inv);
+        let summary = emitter_edit(&c, &inv, core.as_ref(), &device, b.id)?;
         if b.dry {
             return Ok(Json(summary));
         }
@@ -1336,6 +1425,7 @@ async fn drop_emitter(
     let n = {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
+        not_core(s.core_emitter(&inv).as_ref(), &device)?;
         let d = inv
             .devices
             .iter_mut()
@@ -1419,8 +1509,10 @@ async fn fix(State(s): State<Arc<App>>, me: User, Json(b): Json<FixIn>) -> ApiRe
     {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
+        let core = s.core_emitter(&inv);
         let mut next = inv.clone();
         for f in &b.fixes {
+            not_core(core.as_ref(), &f.device)?;
             let d = next
                 .devices
                 .iter_mut()
@@ -1430,7 +1522,7 @@ async fn fix(State(s): State<Arc<App>>, me: User, Json(b): Json<FixIn>) -> ApiRe
         }
         let devices: BTreeSet<&str> = b.fixes.iter().map(|f| f.device.as_str()).collect();
         for d in devices {
-            plan_fits(&c, &next, &emitter_in(&next, d)?)?;
+            plan_fits(&c, &next, core.as_ref(), &emitter_in(&next, core.as_ref(), d)?)?;
         }
         *inv = next;
     }
@@ -1507,7 +1599,7 @@ mod tests {
     fn previews() {
         let c = Conv::default();
         let inv = inv();
-        let p = preview_of(&c, &inv, "mix", &new(2, true, "")).unwrap();
+        let p = preview_of(&c, &inv, None, "mix", &new(2, true, "")).unwrap();
         assert_eq!(p["count"], 2);
         let f = &p["flows"][0];
         assert_eq!(f["n"], 131);
@@ -1524,27 +1616,27 @@ mod tests {
         assert_eq!(p["clash"], json!([]));
         assert_eq!(p["reserve"], Value::Null);
         // Au-delà de F 508, l'ID 32 (celui de CAM) serait pris.
-        let p = preview_of(&c, &inv, "mix", &new(200, false, "")).unwrap();
+        let p = preview_of(&c, &inv, None, "mix", &new(200, false, "")).unwrap();
         assert_eq!((&p["clash"], &p["reserve"]), (&json!([32]), &json!([30, 32])));
         assert_eq!(p["flows"].as_array().unwrap().len(), 50);
         let mut inv2 = inv.clone();
         inv2.devices[0].id2110 = 254;
-        let p = preview_of(&c, &inv2, "mix", &new(1, false, "")).unwrap();
+        let p = preview_of(&c, &inv2, None, "mix", &new(1, false, "")).unwrap();
         assert_eq!(p["error"], json!({ "id": 255 }));
         // Une norme qui n'est pas de la vidéo ; un équipement sans ID.
         let bad = NewFlows {
             video: 30,
             ..NewFlows::default()
         };
-        assert!(preview_of(&c, &inv, "mix", &bad).is_err());
-        assert!(preview_of(&c, &inv, "x", &new(1, false, "")).is_err());
+        assert!(preview_of(&c, &inv, None, "mix", &bad).is_err());
+        assert!(preview_of(&c, &inv, None, "x", &new(1, false, "")).is_err());
     }
 
     #[test]
     fn flows_added_renamed_and_deleted() {
         let c = Conv::default();
         let mut inv = inv();
-        assert_eq!(add_to(&c, &mut inv, "cam", &new(2, true, "Plateau")).unwrap(), 2);
+        assert_eq!(add_to(&c, &mut inv, None, "cam", &new(2, true, "Plateau")).unwrap(), 2);
         let names: Vec<&str> = inv.devices[1].mcast.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["Plateau 1", "Plateau 2"]);
         assert!(inv.devices[1].mcast.iter().all(|f| f.anc));
@@ -1562,7 +1654,7 @@ mod tests {
         assert!(edit_flow(d, 9, FlowEdit::default()).is_err());
         // Un flux supprimé : son numéro est repris par le suivant.
         d.mcast.retain(|f| f.n != 1);
-        add_to(&c, &mut inv, "cam", &new(1, false, "Serré")).unwrap();
+        add_to(&c, &mut inv, None, "cam", &new(1, false, "Serré")).unwrap();
         let ns: Vec<(u32, &str)> = inv.devices[1]
             .mcast
             .iter()
@@ -1571,7 +1663,7 @@ mod tests {
         assert_eq!(ns, [(1, "Serré"), (2, "Plateau 2")]);
         // Une donnée 2110-41 en F 3 : le flux 3 est sauté, l'ANC du flux 3 refusé.
         inv.devices[1].extras.push(Extra { part: 41, n: 3 });
-        add_to(&c, &mut inv, "cam", &new(1, false, "")).unwrap();
+        add_to(&c, &mut inv, None, "cam", &new(1, false, "")).unwrap();
         assert_eq!(inv.devices[1].mcast.last().unwrap().n, 4);
         let d = &mut inv.devices[1];
         d.mcast.push(Flow::full(3, "", 20, 30, false));
@@ -1582,12 +1674,12 @@ mod tests {
         assert_eq!(edit_flow(d, 3, anc).unwrap_err().0, StatusCode::CONFLICT);
         // L'ID de CAM pris par le mélangeur s'il grandissait : refusé.
         assert_eq!(
-            add_to(&c, &mut inv, "mix", &new(200, false, ""))
+            add_to(&c, &mut inv, None, "mix", &new(200, false, ""))
                 .unwrap_err()
                 .0,
             StatusCode::CONFLICT
         );
-        assert!(add_to(&c, &mut inv, "x", &new(1, false, "")).is_err());
+        assert!(add_to(&c, &mut inv, None, "x", &new(1, false, "")).is_err());
         // L'inventaire relu garde les flux.
         let back: Inventory = serde_json::from_str(&serde_json::to_string(&inv).unwrap()).unwrap();
         assert_eq!(back, inv);
@@ -1644,7 +1736,7 @@ mod tests {
             ..DeviceIn::default()
         };
         // L'ID 31 est réservé au mélangeur.
-        assert_eq!(apply(&mut d, b, &inv), Err("ID 31 already taken".into()));
+        assert_eq!(apply(&mut d, b, &inv, None), Err("ID 31 already taken".into()));
         // La ligne vue reçoit son IP fixe ; deux IP de plus, dont une dans la même plage.
         let b = DeviceIn {
             name: "CAM 5".into(),
@@ -1665,7 +1757,7 @@ mod tests {
             ],
             ..DeviceIn::default()
         };
-        apply(&mut d, b, &inv).unwrap();
+        apply(&mut d, b, &inv, None).unwrap();
         assert_eq!((d.name.as_str(), d.id2110, d.known), ("CAM 5", 0, true));
         let wants: Vec<&str> = d.addrs.iter().map(|a| a.want.as_str()).collect();
         assert_eq!(wants, ["10.0.0.35", "10.0.0.36", "192.168.10.35"]);
@@ -1687,7 +1779,7 @@ mod tests {
             ],
             ..DeviceIn::default()
         };
-        apply(&mut d, b, &inv).unwrap();
+        apply(&mut d, b, &inv, None).unwrap();
         let wants: Vec<(&str, &str, Mode)> = d
             .addrs
             .iter()
@@ -1704,7 +1796,7 @@ mod tests {
             addrs: vec![line("", "", "", "10.0.0", Mode::Auto)],
             ..DeviceIn::default()
         };
-        assert!(apply(&mut d, b, &inv).is_err());
+        assert!(apply(&mut d, b, &inv, None).is_err());
         // Un équipement jamais vu : sa MAC va à ses adresses.
         let mut n = Device::default();
         let b = DeviceIn {
@@ -1715,7 +1807,7 @@ mod tests {
             ],
             ..DeviceIn::default()
         };
-        apply(&mut n, b, &inv).unwrap();
+        apply(&mut n, b, &inv, None).unwrap();
         assert!(n.addrs.iter().all(|a| a.mac == "08:00:46:a1:01:55"));
     }
 
@@ -1739,19 +1831,59 @@ mod tests {
             (Some("10.0.0.118"), Some("Sony"))
         );
         // Changer l'ID du mélangeur : ses 390 essences changent d'adresse ; 31 et 32 (CAM) pris.
-        let sum = emitter_edit(&c, &inv, "mix", 40).unwrap();
+        let sum = emitter_edit(&c, &inv, None, "mix", 40).unwrap();
         assert_eq!(sum["moved"], 390);
         assert_eq!(sum["reserved"], json!([40, 41]));
-        assert_eq!(emitter_edit(&c, &inv, "mix", 30).unwrap()["moved"], 0);
+        assert_eq!(emitter_edit(&c, &inv, None, "mix", 30).unwrap()["moved"], 0);
         assert_eq!(
-            emitter_edit(&c, &inv, "mix", 31).unwrap_err().1,
+            emitter_edit(&c, &inv, None, "mix", 31).unwrap_err().1,
             "ID 32 already taken"
         );
         assert_eq!(
-            emitter_edit(&c, &inv, "mix", 254).unwrap_err().1,
+            emitter_edit(&c, &inv, None, "mix", 254).unwrap_err().1,
             "ID 255 out of 1-254"
         );
-        assert!(emitter_edit(&c, &inv, "mix", 0).is_err());
-        assert!(emitter_edit(&c, &inv, "nope", 3).is_err());
+        assert!(emitter_edit(&c, &inv, None, "mix", 0).is_err());
+        assert!(emitter_edit(&c, &inv, None, "nope", 3).is_err());
+    }
+
+    #[test]
+    fn the_core_emitter_is_read_only() {
+        let c = Conv::default();
+        let mut inv = inv();
+        // Le Core (ID 5) : l'équipement « cam » est le serveur.
+        let cc = crate::core::CoreConv::of(&crate::core::tests::sample()).unwrap();
+        let core = plan::core_emitter("cam", "CAM", &cc);
+        let core = Some(&core);
+        assert_eq!(
+            add_to(&c, &mut inv, core, "cam", &new(1, false, ""))
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert!(preview_of(&c, &inv, core, "cam", &new(1, false, "")).is_err());
+        assert_eq!(
+            emitter_edit(&c, &inv, core, "cam", 40).unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        assert!(not_core(core, "mix").is_ok());
+        // L'ID du Core est pris.
+        assert_eq!(
+            emitter_edit(&c, &inv, core, "mix", 5).unwrap_err().1,
+            "ID 5 already taken"
+        );
+        // La plage des ID vient de la convention du Core.
+        let narrow = Conv {
+            ids: [10, 100],
+            ..Conv::default()
+        };
+        assert_eq!(
+            emitter_edit(&narrow, &inv, None, "mix", 120).unwrap_err().1,
+            "ID 120 out of 10-100"
+        );
+        assert_eq!(
+            emitter_edit(&narrow, &inv, None, "mix", 100).unwrap_err().1,
+            "ID 101 out of 10-100"
+        );
     }
 }

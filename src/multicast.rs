@@ -43,6 +43,7 @@ pub fn default_part(family: u8) -> Option<u8> {
 
 /// Le chiffre E de chaque essence.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
 pub struct Digits {
     pub video: u8,
     pub audio: u8,
@@ -51,12 +52,14 @@ pub struct Digits {
 
 /// Le chiffre R de chaque réseau.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
 pub struct Nets {
     pub a: u8,
     pub b: u8,
 }
 
-/// La convention d'adressage : `{prefix}.{E}{R}.{ID}.{F}`, un port par norme, la plage des ID.
+/// La convention d'adressage, tenue par le Core (Flux › 2110 › Convention) :
+/// `{prefix}.{E}{R}.{ID}.{F}`, un port par norme, la plage des ID des équipements, l'ID du Core.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct Conv {
@@ -65,20 +68,35 @@ pub struct Conv {
     pub r: Nets,
     pub ports: BTreeMap<u8, u16>,
     pub ids: [u32; 2],
+    /// L'ID des flux envoyés du Core (réservé à l'émetteur du serveur).
+    pub core: u32,
+}
+
+impl Default for Digits {
+    fn default() -> Digits {
+        Digits {
+            video: 2,
+            audio: 3,
+            data: 4,
+        }
+    }
+}
+
+impl Default for Nets {
+    fn default() -> Nets {
+        Nets { a: 1, b: 2 }
+    }
 }
 
 impl Default for Conv {
     fn default() -> Conv {
         Conv {
             prefix: 239,
-            e: Digits {
-                video: 2,
-                audio: 3,
-                data: 4,
-            },
-            r: Nets { a: 1, b: 2 },
+            e: Digits::default(),
+            r: Nets::default(),
             ports: PARTS.iter().map(|&p| (p, p as u16 * 1000)).collect(),
             ids: [1, 254],
+            core: 1,
         }
     }
 }
@@ -112,7 +130,7 @@ impl Conv {
         if f == 0 {
             return Err(ConvError::Flow);
         }
-        let ok = |x: u32| (self.ids[0].max(1)..=self.ids[1].min(254)).contains(&x);
+        let ok = |x: u32| (1..=254).contains(&x);
         if !ok(id) {
             return Err(ConvError::Id(id));
         }
@@ -128,6 +146,16 @@ impl Conv {
             id: id_eff,
             f,
         })
+    }
+
+    /// Le motif lisible : « 239.{E}{R}.{ID}.{F} ».
+    pub fn pattern(&self) -> String {
+        format!("{}.{{E}}{{R}}.{{ID}}.{{F}}", self.prefix)
+    }
+
+    /// Les ID qu'on peut donner aux équipements (la plage de la convention, dans 1 à 254).
+    pub fn id_range(&self) -> std::ops::RangeInclusive<u32> {
+        self.ids[0].max(1)..=self.ids[1].min(254)
     }
 
     /// Lit une adresse selon la convention.
@@ -622,11 +650,14 @@ mod tests {
             r: Nets { a: 3, b: 4 },
             ports: [(20, 5004)].into_iter().collect(),
             ids: [10, 20],
+            core: 10,
         };
         let x = c.address(12, 20, 1).unwrap();
         assert_eq!((x.a, x.b, x.port), (ip("238.53.12.1"), ip("238.54.12.1"), 5004));
         assert_eq!(c.port(30), 30000);
-        assert_eq!(c.address(21, 20, 1), Err(ConvError::Id(21)));
+        assert_eq!(c.id_range(), 10..=20);
+        assert_eq!(c.pattern(), "238.{E}{R}.{ID}.{F}");
+        assert_eq!(c.address(255, 20, 1), Err(ConvError::Id(255)));
         assert_eq!(
             c.parse(ip("238.64.12.3")),
             Ok(Parsed {

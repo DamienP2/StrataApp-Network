@@ -29,7 +29,10 @@ use axum::{
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
-    sync::{atomic::AtomicBool, Arc, Mutex, RwLock},
+    sync::{
+        atomic::{AtomicBool, AtomicU32},
+        Arc, Mutex, RwLock,
+    },
     time::Duration,
 };
 
@@ -50,6 +53,11 @@ pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static)
 /// Un équipement est en ligne s'il a été vu ces 12 dernières minutes (deux scans).
 pub const ONLINE: u64 = 12 * 60 * 1000;
 
+/// La convention du Core : relue toutes les 3 s ; la convention par défaut après 3 lectures
+/// manquées.
+const CONV_EVERY: Duration = Duration::from_secs(3);
+const CONV_MISSES: u32 = 3;
+
 /// Le scan automatique : toutes les 5 minutes.
 const SCAN_EVERY: Duration = Duration::from_secs(300);
 
@@ -65,6 +73,12 @@ pub struct App {
     pub write: Mutex<()>,
     /// Les noms trouvés sur le réseau, gardés un moment.
     pub names: names::Cache,
+    /// La convention multicast du Core et ses flux envoyés (aucune : le Core ne répond pas).
+    pub conv: RwLock<Option<core::CoreConv>>,
+    /// Les lectures de la convention manquées de suite.
+    pub conv_misses: AtomicU32,
+    /// La convention d'avant le dernier changement (les adresses que les switchs voient encore).
+    pub prev_conv: RwLock<Option<multicast::Conv>>,
 }
 
 impl App {
@@ -116,10 +130,97 @@ impl App {
         }
     }
 
-    /// La convention d'adressage multicast : la seule lecture, pour tout Network. Elle sera lue
-    /// depuis le Core (Flux › ST 2110) ; en repli, la convention par défaut.
+    /// La convention d'adressage multicast : la seule lecture, pour tout Network. Celle du Core
+    /// (Flux › 2110 › Convention) ; sans Core, la convention par défaut.
     pub fn convention(&self) -> multicast::Conv {
-        multicast::Conv::default()
+        self.core_conv()
+            .map(|c| c.convention)
+            .unwrap_or_default()
+    }
+
+    /// Ce que le Core dit de la convention (ses flux envoyés compris), s'il répond.
+    pub fn core_conv(&self) -> Option<core::CoreConv> {
+        self.conv.read().unwrap().clone()
+    }
+
+    /// Relit la convention du Core (le sondage) ; gardée telle quelle si elle n'a pas changé.
+    /// Trois lectures manquées de suite : la convention par défaut.
+    pub fn refresh_convention(&self) {
+        use std::sync::atomic::Ordering;
+        let got = match &self.demo {
+            Some(w) => Ok(w.convention()),
+            None => self.core.convention(),
+        };
+        match got {
+            Ok(c) => {
+                self.conv_misses.store(0, Ordering::SeqCst);
+                let mut cur = self.conv.write().unwrap();
+                let was = cur.as_ref().map_or_else(multicast::Conv::default, |x| x.convention.clone());
+                if was != c.convention {
+                    *self.prev_conv.write().unwrap() = Some(was);
+                }
+                if cur.as_ref() != Some(&c) {
+                    if cur.as_ref().map(|x| &x.revision) != Some(&c.revision) {
+                        tracing::info!(
+                            "Core convention {} (revision {})",
+                            c.convention.pattern(),
+                            c.revision
+                        );
+                    }
+                    *cur = Some(c);
+                }
+            }
+            Err(e) => {
+                if self.conv_misses.fetch_add(1, Ordering::SeqCst) + 1 == CONV_MISSES {
+                    tracing::warn!("{e}: default convention");
+                    let mut cur = self.conv.write().unwrap();
+                    if let Some(was) = cur.take().map(|x| x.convention) {
+                        if was != multicast::Conv::default() {
+                            *self.prev_conv.write().unwrap() = Some(was);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// La convention d'avant le dernier changement : ses adresses encore vues deviennent des
+    /// écarts, avec leur nouvelle adresse.
+    pub fn previous_convention(&self) -> Option<multicast::Conv> {
+        self.prev_conv.read().unwrap().clone()
+    }
+
+    /// L'équipement du serveur (celui qui a ses adresses), s'il est dans l'inventaire.
+    pub fn server_key(&self, inv: &Inventory) -> Option<String> {
+        let own: Vec<String> = self
+            .nets
+            .read()
+            .unwrap()
+            .iter()
+            .map(|n| n.ip.to_string())
+            .collect();
+        inv.devices
+            .iter()
+            .find(|d| d.addrs.iter().any(|a| own.contains(&a.ip)))
+            .map(|d| d.id.clone())
+    }
+
+    /// L'émetteur du Core, s'il répond : l'équipement du serveur (sinon « core »), l'ID du Core,
+    /// les flux envoyés du Core.
+    pub fn core_emitter(&self, inv: &Inventory) -> Option<multicast::Emitter> {
+        let cc = self.conv.read().unwrap();
+        let cc = cc.as_ref()?;
+        let key = self.server_key(inv).unwrap_or_else(|| "core".into());
+        let name = inv.get(&key).map_or("Strata".into(), |d| d.title());
+        Some(plan::core_emitter(&key, &name, cc))
+    }
+
+    /// Cet émetteur est celui du Core.
+    pub fn is_core_key(&self, key: &str) -> bool {
+        self.conv.read().unwrap().is_some()
+            && self
+                .server_key(&self.inv.read().unwrap())
+                .map_or(key == "core", |k| k == key)
     }
 
     /// Le serveur a des cartes média (réglées dans le Core) : il est lui-même ST 2110.
@@ -413,6 +514,9 @@ async fn main() {
         scanning: AtomicBool::new(false),
         write: Mutex::new(()),
         names: names::Cache::default(),
+        conv: RwLock::new(None),
+        conv_misses: AtomicU32::new(0),
+        prev_conv: RwLock::new(None),
     });
     tracing::info!(
         "Strata Network {} on {bind}, Core {core_url}{}",
@@ -420,6 +524,18 @@ async fn main() {
         if app.demo.is_some() { " (demo)" } else { "" }
     );
     tokio::spawn(app.sw.clone().run());
+    {
+        // La convention du Core, relue souvent (gardée telle quelle tant qu'elle ne change pas).
+        let a = app.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(CONV_EVERY);
+            loop {
+                tick.tick().await;
+                let a2 = a.clone();
+                let _ = blocking(move || a2.refresh_convention()).await;
+            }
+        });
+    }
     {
         // Le scan au départ puis toutes les 5 minutes ; les ports des équipements après chaque relève.
         let a = app.clone();

@@ -1,12 +1,12 @@
 id = "network"
 name = "Strata Network"
-version = "0.5.0"
+version = "0.5.1"
 icon = "network"
 port = 8110
 access = "/strata/access"
 
 [requires]
-core = ">=0.5.104, <1"
+core = ">=0.5.141, <1"
 
 [run]
 command = "bin/strata-network"

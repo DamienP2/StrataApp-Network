@@ -1311,7 +1311,7 @@ pub mod tests {
         other.id2110 = 0;
         inv.devices.push(other);
         assert!(inv.flags(1500, 600_000, &Leases::new())["cam2"].conflict);
-        assert_eq!(crate::plan::emitters(&inv).len(), 1);
+        assert_eq!(crate::plan::emitters(&inv, None).len(), 1);
         // Des flux : refusé sans les retirer aussi.
         assert_eq!(
             inv.remove(&["cam1".to_string()], false),
@@ -1321,7 +1321,7 @@ pub mod tests {
         assert!(inv.remove(&["nope".to_string()], true).is_err());
         assert_eq!(inv.remove(&["cam1".to_string()], true), Ok(1));
         // Son ID, ses IP fixes et ses flux sont libres.
-        assert!(crate::plan::emitters(&inv).is_empty());
+        assert!(crate::plan::emitters(&inv, None).is_empty());
         assert!(!inv.flags(1500, 600_000, &Leases::new())["cam2"].conflict);
         assert!(inv.reservations().iter().all(|r| r.2 != "192.168.10.31"));
         // Revu au scan suivant : un nouvel équipement.

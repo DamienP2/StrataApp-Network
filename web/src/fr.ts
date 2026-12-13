@@ -202,6 +202,7 @@ export const fr: Record<string, string> = {
   Rename: 'Renommer',
   'With ANC': 'Avec ANC',
   'Without ANC': 'Sans ANC',
+  'Set by hand': 'Saisie à la main',
   'Delete flow {n}?': 'Supprimer le flux {n} ?',
   'Audio 1': 'Audio 1',
   'Audio 2': 'Audio 2',

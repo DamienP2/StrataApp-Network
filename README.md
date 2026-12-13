@@ -79,7 +79,10 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   plan, avec l'adresse proposée ; « Corriger » met l'essence dans son flux) suivent le plan.
   Seuls les équipements marqués ST 2110 sont proposés. Un émetteur se modifie (nom, ID ; un ID
   changé recalcule ses adresses, après confirmation) ou se retire du plan (ses ID sont libérés,
-  l'équipement reste). Le motif de la convention est montré, en lecture seule.
+  l'équipement reste). Le motif de la convention est montré, en lecture seule, avec un lien
+  « Core ↗ » vers sa page (`/reglages/flux/st2110/convention`). L'émetteur du Core (l'équipement du
+  serveur, l'ID `core`) montre les flux envoyés du Core tels que le Core les envoie, en lecture
+  seule (ni « + Flux », ni menu, ANC grisée ; une adresse saisie à la main porte un crayon gris).
 - **Migration 0.5.0** : au premier démarrage, le plan d'avant (des suites par norme) devient des
   flux sans qu'aucune adresse ne change : la vidéo n° n au flux n, l'audio n° n au flux ⌈n/2⌉
   (Audio 1 si n est impair), l'ANC n° n au flux n, 2110-41 et -43 hors flux ; le nom de la ligne n
@@ -88,8 +91,15 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
 
 ## Convention multicast
 
-`239.{E}{R}.{ID}.{F}`, port = partie ST 2110 × 1000. Network la lit par une seule fonction
-(`App::convention`) : elle sera lue depuis le Core (Flux › ST 2110) ; en repli, celle-ci.
+Tenue par le Core (*Flux › 2110 › Convention*, Core 0.5.141 ou plus). Network la lit par une seule
+fonction (`App::convention`), relue toutes les 3 s (`GET $STRATA_CORE_URL/api/hardware/convention`,
+depuis la machine, sans session) et gardée tant que sa révision ne change pas ; sans réponse du
+Core trois fois de suite, la convention par défaut ci-dessous. La plage des ID des équipements
+vient du Core (`ids`) ; l'ID du Core (`core`) est réservé à son émetteur. Après un changement, les
+adresses de la convention d'avant encore vues sur les switchs deviennent des écarts, avec leur
+nouvelle adresse (une réattribution ; rien n'est poussé aux équipements).
+
+Par défaut : `239.{E}{R}.{ID}.{F}`, port = partie ST 2110 × 1000.
 
 | | |
 |---|---|

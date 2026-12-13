@@ -1,10 +1,11 @@
 // La page Multicast : le plan d'adressage ST 2110 par émetteur, flux par flux comme dans le Core
 // (une vidéo, Audio 1, Audio 2, l'ANC activable), chaque essence avec ses adresses A et B et son
-// port, selon la convention (montrée, pas réglée ici). Ajouter, renommer, supprimer un flux ;
-// un émetteur modifié (nom, ID) ou retiré du plan ; l'export CSV et les écarts vus sur les
-// switchs.
+// port, selon la convention du Core (montrée ici, réglée dans le Core : Flux › 2110 ›
+// Convention). Ajouter, renommer, supprimer un flux ; un émetteur modifié (nom, ID) ou retiré du
+// plan ; l'export CSV et les écarts vus sur les switchs. L'émetteur du Core montre ses flux
+// envoyés, en lecture seule.
 import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react';
-import { Ellipsis, Radio } from 'lucide-react';
+import { Ellipsis, Pencil, Radio } from 'lucide-react';
 import { Dropdown, Empty, Field, Modal, Switch, confirmDialog, openContextMenu, t, tn, toast, type MenuItem } from '@strata/ui';
 import { api } from './api';
 import { DevicePick } from './DevicePick';
@@ -92,7 +93,7 @@ export function Multicast({ me }: { me: Me }) {
               key={x.device}
               className={`nw-eqi ${e?.device === x.device ? 'on' : ''}`}
               onClick={() => setSel(x.device)}
-              onContextMenu={me.rights.manage ? (ev) => openContextMenu(ev, menu(x)) : undefined}
+              onContextMenu={me.rights.manage && !x.core ? (ev) => openContextMenu(ev, menu(x)) : undefined}
             >
               <span className="id">{reservedText(x).replace('–', '-')}</span>
               <b>{x.name}</b>
@@ -110,7 +111,8 @@ export function Multicast({ me }: { me: Me }) {
               e={e}
               data={data!}
               tab={tab}
-              manage={me.rights.manage}
+              manage={me.rights.manage && !e.core}
+              core={me.cockpit ?? ''}
               onFlow={() => setFlow(true)}
               onMenu={(ev) => openContextMenu(ev, menu(e))}
               onName={(n, name) => call('PUT', flowPath(e, n), { name }).then(() => undefined)}
@@ -214,7 +216,13 @@ function PlanHead({ keys, conv, toggle, menu }: { keys: readonly EssKey[]; conv:
 
 /** Le détail discret d'une essence : sa norme, son port, qui l'utilise, si elle est vue. */
 const essTip = (r: Ess) =>
-  [`2110-${r.part} · ${t(PART_NAME[r.part] ?? '')}`, `Port ${r.port}`, r.usedBy.length ? `${t('Used by')} : ${r.usedBy.join(', ')}` : '', r.seen ? t('Seen') : '']
+  [
+    `2110-${r.part} · ${t(PART_NAME[r.part] ?? '')}`,
+    `Port ${r.port}`,
+    r.usedBy.length ? `${t('Used by')} : ${r.usedBy.join(', ')}` : '',
+    r.seen ? t('Seen') : '',
+    r.manual ? t('Set by hand') : '',
+  ]
     .filter(Boolean)
     .join('\n');
 
@@ -233,6 +241,7 @@ function Pair({ k, r, left = true }: { k: EssKey; r: Ess | null; left?: boolean 
       <td className={`${left ? 'nw-l ' : ''}nw-mono`} title={tip}>
         {r.a}
         {r.part !== DEF[k] && <small className="nw-pn">{r.part}</small>}
+        {r.manual && <Pencil size={11} className="nw-manual" aria-label={t('Set by hand')} />}
       </td>
       <td className="nw-mono" title={tip}>
         {r.b}
@@ -247,6 +256,7 @@ function Plan({
   data,
   tab,
   manage,
+  core,
   onFlow,
   onMenu,
   onName,
@@ -257,6 +267,8 @@ function Plan({
   data: Mcast;
   tab: Exclude<Tab, 'x'>;
   manage: boolean;
+  /** L'adresse du Core (sa page de convention). */
+  core: string;
   onFlow: () => void;
   onMenu: (ev: MouseEvent) => void;
   onName: (n: number, name: string) => Promise<void>;
@@ -287,6 +299,7 @@ function Plan({
       <div className="nw-swh nw-under">
         <h2>{e.name}</h2>
         <span className="nw-tag nw-mono">ID {reservedText(e)}</span>
+        {e.core && <span className="nw-tag">Core</span>}
         <span className="nw-muted">{t('{n} flows', { n: e.flows.length })}</span>
         <span className="nw-sp" />
         <button type="button" className="st-btn small" onClick={() => download('/api/multicast/plan.csv')}>
@@ -319,7 +332,10 @@ function Plan({
         <span className="nw-muted">{tn(dup, '{n} duplicate', '{n} duplicates')}</span>
         <span className="nw-muted">{`${t('{n} flows', { n: data.total })} · ${tn(data.emitters.length, '{n} emitter', '{n} emitters')}`}</span>
         <span className="nw-sp" />
-        <span className="nw-mono nw-muted">{pattern(data.convention)}</span>
+        <span className="nw-mono nw-muted">{data.pattern || pattern(data.convention)}</span>
+        <a className="nw-corelink" href={`${core}/reglages/flux/st2110/convention`} target="_blank" rel="noopener noreferrer">
+          Core ↗
+        </a>
       </div>
       <div className="nw-card">
         <table className="nw-plan">
