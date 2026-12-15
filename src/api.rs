@@ -44,6 +44,7 @@ pub fn routes() -> Router<Arc<App>> {
             get(switch).put(update_switch).delete(delete_switch),
         )
         .route("/api/switches/{id}/port", get(port).post(set_port))
+        .route("/api/switches/{id}/config", get(switch_config))
         .route("/api/topology", get(topo))
         .route("/api/multicast", get(mcast))
         .route("/api/multicast/preview", get(preview))
@@ -671,6 +672,7 @@ async fn switch(
     v["ports"] = json!(ports);
     v["mcast"] = json!(groups);
     v["log"] = json!(st.log);
+    v["vlans"] = json!(st.vlans);
     v["ptpPorts"] = json!(st.ptp.ports);
     Ok(Json(v))
 }
@@ -790,6 +792,24 @@ async fn test_switch(
         )),
         Err(e) => Ok(Json(json!({ "ok": false, "error": e }))),
     }
+}
+
+/// La configuration en cours d'un switch, sans ses secrets (lue à la demande).
+async fn switch_config(
+    State(s): State<Arc<App>>,
+    me: User,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    switches_right(&s, &me)?;
+    let text = s.sw.config(&id).await.map_err(|e| {
+        let code = if e == "no such switch" {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
+        err(code, e)
+    })?;
+    Ok(Json(json!({ "text": text, "at": now_ms() })))
 }
 
 #[derive(Deserialize)]

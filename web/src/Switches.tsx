@@ -1,15 +1,17 @@
 // La page Switchs : les Cisco Nexus relevés en SSH, leur façade, leurs ports, leurs groupes
-// multicast, leur PTP et leur journal.
-import { useEffect, useState } from 'react';
+// multicast, leurs VLAN, leur PTP et leur journal ; leur configuration en lecture seule.
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { FileText, Search } from 'lucide-react';
 import { Empty, Field, Modal, Segmented, confirmDialog, t, toast } from '@strata/ui';
 import { api } from './api';
 import { friendly } from './errors';
 import { usePoll } from './poll';
 import { ESS_LABEL } from './plan';
+import { SECTIONS, configSections, filterBlocks, portRanges } from './swconfig';
 import type { McastGroup, Me, Port, Role, Side, SwEvent, SwitchFull, SwitchSum } from './types';
 import { BottomTabs, Dot, Kpi, SwitchIcon, clock, gbps, speedText, uptime } from './ui';
 
-type Tab = 'ports' | 'mc' | 'ptp' | 'log';
+type Tab = 'ports' | 'mc' | 'vlan' | 'ptp' | 'log';
 
 const portTone = (p: Port) => (p.state === 'up' ? 'ok' : p.state === 'err' ? 'bad' : p.state === 'warn' ? 'warn' : undefined);
 
@@ -58,6 +60,7 @@ export function Switches({ me, focus }: { me: Me; focus?: string }) {
   const [tab, setTab] = useState<Tab>('ports');
   const [edit, setEdit] = useState<SwitchSum | 'new' | null>(null);
   const [port, setPort] = useState<string | null>(null);
+  const [config, setConfig] = useState(false);
   useEffect(() => {
     if (focus) setSel(focus);
   }, [focus]);
@@ -92,7 +95,7 @@ export function Switches({ me, focus }: { me: Me; focus?: string }) {
           {!current ? (
             list && <Empty icon={SwitchIcon} text={t('No switch')} />
           ) : (
-            <SwitchView s={full ?? { ...current, ports: [], mcast: [], log: [], ptpPorts: [] }} tab={tab} me={me} port={port} onPort={setPort} onEdit={() => setEdit(current)} />
+            <SwitchView s={full ?? { ...current, ports: [], mcast: [], log: [], ptpPorts: [] }} tab={tab} me={me} port={port} onPort={setPort} onEdit={() => setEdit(current)} onConfig={() => setConfig(true)} />
           )}
         </div>
       </div>
@@ -102,6 +105,7 @@ export function Switches({ me, focus }: { me: Me; focus?: string }) {
         tabs={[
           { value: 'ports', label: t('Ports'), count: full?.ports.filter((p) => p.state !== 'down').length },
           { value: 'mc', label: 'Multicast', count: full?.mcast.length },
+          { value: 'vlan', label: 'VLAN', count: full?.vlans?.length || undefined },
           { value: 'ptp', label: 'PTP' },
           { value: 'log', label: t('Log') },
         ]}
@@ -117,12 +121,29 @@ export function Switches({ me, focus }: { me: Me; focus?: string }) {
           }}
         />
       )}
+      {config && current && <ConfigDialog id={current.id} name={current.name} onClose={() => setConfig(false)} />}
       {port && full && <PortDialog sw={full} name={port} me={me} onClose={() => setPort(null)} onChanged={refresh} />}
     </section>
   );
 }
 
-function SwitchView({ s, tab, me, port, onPort, onEdit }: { s: SwitchFull; tab: Tab; me: Me; port: string | null; onPort: (p: string) => void; onEdit: () => void }) {
+function SwitchView({
+  s,
+  tab,
+  me,
+  port,
+  onPort,
+  onEdit,
+  onConfig,
+}: {
+  s: SwitchFull;
+  tab: Tab;
+  me: Me;
+  port: string | null;
+  onPort: (p: string) => void;
+  onEdit: () => void;
+  onConfig: () => void;
+}) {
   const eth = s.ports.filter((p) => p.name.startsWith('Eth'));
   const big = eth.filter((p) => p.speed >= 40e9 || Number(portNo(p.name)) > 48);
   const small = eth.filter((p) => !big.includes(p));
@@ -207,6 +228,32 @@ function SwitchView({ s, tab, me, port, onPort, onEdit }: { s: SwitchFull; tab: 
         </tbody>
       </table>
     );
+  if (tab === 'vlan')
+    body = (
+      <table>
+        <thead>
+          <tr>
+            <th>VLAN</th>
+            <th>{t('Name')}</th>
+            <th>{t('Untagged')}</th>
+            <th>{t('Tagged')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(s.vlans ?? []).map((v) => (
+            <tr key={v.id} className="nw-still">
+              <td className="nw-mono">{v.id}</td>
+              <td>
+                {v.name || <span className="nw-muted">—</span>}
+                {v.state && v.state !== 'active' && <span className="nw-tag nw-vstate">{v.state}</span>}
+              </td>
+              <td className="nw-mono nw-t2">{portRanges(v.untagged) || <span className="nw-muted">—</span>}</td>
+              <td className="nw-mono nw-t2">{portRanges(v.tagged) || <span className="nw-muted">—</span>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
   if (tab === 'ptp') {
     const dev = (name: string) => s.ports.find((p) => p.name === name)?.device ?? '';
     body = (
@@ -270,6 +317,12 @@ function SwitchView({ s, tab, me, port, onPort, onEdit }: { s: SwitchFull; tab: 
         {s.model && <span className="nw-tag nw-mono">{s.model}</span>}
         <span className="nw-muted nw-mono">{[s.os && `NX-OS ${s.os}`, s.host, uptime(s.uptime)].filter(Boolean).join(' · ')}</span>
         <span className="nw-sp" />
+        {me.rights.switches && s.reachable && (
+          <button type="button" className="st-btn small" onClick={onConfig}>
+            <FileText size={13} />
+            {t('Configuration')}
+          </button>
+        )}
         {me.rights.switches && (
           <button type="button" className="st-btn small" onClick={onEdit}>
             {t('Edit')}
@@ -321,6 +374,84 @@ function SwitchView({ s, tab, me, port, onPort, onEdit }: { s: SwitchFull; tab: 
       )}
       {body && <div className="nw-card">{body}</div>}
     </>
+  );
+}
+
+/** Un texte avec `q` surligné (sans casse). */
+function Mark({ text, q }: { text: string; q: string }) {
+  const s = q.trim().toLowerCase();
+  if (!s) return <>{text}</>;
+  const parts: React.ReactNode[] = [];
+  const low = text.toLowerCase();
+  let k = 0;
+  for (let i = low.indexOf(s); i >= 0; i = low.indexOf(s, k)) {
+    parts.push(text.slice(k, i), <mark key={i}>{text.slice(i, i + s.length)}</mark>);
+    k = i + s.length;
+  }
+  parts.push(text.slice(k));
+  return <>{parts}</>;
+}
+
+/** La configuration en cours d'un switch, lue à l'ouverture : par sections, recherche. */
+function ConfigDialog({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [q, setQ] = useState('');
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    api<{ text: string }>('GET', `/api/switches/${encodeURIComponent(id)}/config`)
+      .then((r) => setText(r.text))
+      .catch((e) => setError(friendly(e)));
+  }, [id]);
+  const all = useMemo(() => (text === null ? null : configSections(text)), [text]);
+  const shown = SECTIONS.map((k) => ({ k, blocks: all ? filterBlocks(all[k], q) : [] })).filter((x) => x.blocks.length > 0);
+  const go = (k: string) => body.current?.querySelector(`[data-sec="${k}"]`)?.scrollIntoView({ block: 'start' });
+  return (
+    <Modal wide title={`${name} · ${t('Configuration')}`} onClose={onClose}>
+      <div className="nw-cfg">
+        <div className="nw-cfg-nav">
+          <label className="nw-cfg-q">
+            <Search size={14} />
+            <input value={q} onChange={(ev) => setQ(ev.target.value)} placeholder={t('Search')} autoFocus />
+          </label>
+          {shown.map(({ k, blocks }) => (
+            <button key={k} type="button" className="nw-cfg-sec" onClick={() => go(k)}>
+              <span>{t(k)}</span>
+              <span className="nw-muted nw-mono">{blocks.length}</span>
+            </button>
+          ))}
+        </div>
+        <div className="nw-cfg-body" ref={body}>
+          {error ? (
+            <div className="nw-line">
+              <Dot tone="bad" />
+              {error}
+            </div>
+          ) : text === null ? (
+            <div className="nw-muted nw-cfg-wait">…</div>
+          ) : shown.length === 0 ? (
+            <div className="nw-muted nw-cfg-wait">—</div>
+          ) : (
+            shown.map(({ k, blocks }) => (
+              <Fragment key={k}>
+                <h3 data-sec={k}>{t(k)}</h3>
+                <div className="nw-cfg-text">
+                  {blocks.map((b, i) => (
+                    <div key={i} className="nw-cfg-blk">
+                      {b.lines.map((l, j) => (
+                        <div key={j} className={j === 0 ? 'top' : 'sub'}>
+                          <Mark text={l} q={q} />
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </Fragment>
+            ))
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }
 

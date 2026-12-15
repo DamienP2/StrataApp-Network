@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::net::Ipv4Addr;
 
 /// Les commandes relevées à chaque passage.
-pub const COMMANDS: [&str; 14] = [
+pub const COMMANDS: [&str; 16] = [
     "show version",
     "show interface",
     "show interface status",
@@ -24,6 +24,8 @@ pub const COMMANDS: [&str; 14] = [
     "show environment temperature",
     // Refusée sans `feature dhcp` : rien, et aucune adresse n'est dite DHCP.
     "show ip dhcp snooping binding",
+    "show vlan brief",
+    "show interface trunk",
 ];
 
 /// Les lignes d'une table : `v[table][row]`, objet ou tableau.
@@ -301,6 +303,146 @@ pub fn status(v: &Value) -> Vec<Status> {
             kind: s(r, &["type"]),
         })
         .collect()
+}
+
+/// Un VLAN de `show vlan brief` : son n°, son nom, son état, ses ports.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct VlanDef {
+    pub id: u32,
+    pub name: String,
+    /// active, suspend, shutdown…
+    pub state: String,
+    pub ports: Vec<String>,
+}
+
+/// `show vlan brief`.
+pub fn vlans(v: &Value) -> Vec<VlanDef> {
+    let mut r = rows(v, "TABLE_vlanbriefxbrief", "ROW_vlanbriefxbrief");
+    if r.is_empty() {
+        r = all_rows(v);
+    }
+    r.into_iter()
+        .filter_map(|r| {
+            let id = n(r, &["vlanshowbr-vlanid", "vlanshowbr-vlanid-utf", "vlan-id", "vlanid"])? as u32;
+            let shut = s(r, &["vlanshowbr-shutstate"]) == "shutdown";
+            Some(VlanDef {
+                id,
+                name: s(r, &["vlanshowbr-vlanname", "vlan-name", "name"]),
+                state: if shut {
+                    "shutdown".into()
+                } else {
+                    s(r, &["vlanshowbr-vlanstate", "state"])
+                },
+                ports: if_list(&s(r, &["vlanshowplist-ifidx", "ifidx"])),
+            })
+        })
+        .filter(|x| (1..=4094).contains(&x.id))
+        .collect()
+}
+
+/// Une liste d'interfaces de NX-OS (`Ethernet1/1-4,Ethernet1/6, port-channel10`) en noms
+/// courts, un par port.
+pub fn if_list(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for x in text.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+        let name = short_if(x);
+        // Une plage sur le dernier numéro : Eth1/1-4.
+        if let Some((head, last)) = name.rsplit_once('-') {
+            let cut = head.rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1);
+            if let (Ok(a), Ok(b)) = (head[cut..].parse::<u32>(), last.parse::<u32>()) {
+                if a <= b && b - a < 1024 {
+                    out.extend((a..=b).map(|k| format!("{}{k}", &head[..cut])));
+                    continue;
+                }
+            }
+        }
+        out.push(name);
+    }
+    out
+}
+
+/// Un VLAN dans une liste de NX-OS (`1,10-20,4094` ; `none` : aucun ; `all` : tous).
+pub fn in_list(list: &str, id: u32) -> bool {
+    let l = list.trim().to_ascii_lowercase();
+    if l == "all" {
+        return true;
+    }
+    l.split(',').map(str::trim).any(|x| match x.split_once('-') {
+        Some((a, b)) => match (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
+            (Ok(a), Ok(b)) => (a..=b).contains(&id),
+            _ => false,
+        },
+        None => x.parse::<u32>() == Ok(id),
+    })
+}
+
+/// Un port en trunk : son VLAN natif, les VLAN permis.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Trunk {
+    pub name: String,
+    pub native: u32,
+    pub allowed: String,
+}
+
+/// `show interface trunk`.
+pub fn trunks(v: &Value) -> Vec<Trunk> {
+    let mut out: Vec<Trunk> = rows(v, "TABLE_interface", "ROW_interface")
+        .into_iter()
+        .map(|r| Trunk {
+            name: short_if(&s(r, &["interface", "if_name"])),
+            native: n(r, &["native", "native_vlan"]).unwrap_or(1.0) as u32,
+            allowed: String::new(),
+        })
+        .filter(|t| !t.name.is_empty())
+        .collect();
+    for r in rows(v, "TABLE_allowed_vlans", "ROW_allowed_vlans") {
+        let name = short_if(&s(r, &["interface", "if_name"]));
+        let allowed = s(r, &["allowedvlans", "allowed_vlans", "vlans_allowed"]);
+        match out.iter_mut().find(|t| t.name == name) {
+            Some(t) => t.allowed = allowed,
+            None if !name.is_empty() => out.push(Trunk {
+                name,
+                native: 1,
+                allowed,
+            }),
+            None => {}
+        }
+    }
+    out
+}
+
+/// Une configuration lue sans ses secrets : le mot après `password`, `secret`, `key`,
+/// `community` (après son type, un chiffre), les empreintes (`$5$…`) et les clés en hexadécimal
+/// (`0x…`) deviennent `******` ; les descriptions restent telles quelles.
+pub fn mask_secrets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let indent = line.len() - line.trim_start().len();
+        if line.trim_start().starts_with("description ") {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        out.push_str(&line[..indent]);
+        let mut words: Vec<String> = Vec::new();
+        let mut hide = false;
+        for w in line.split_whitespace() {
+            let lw = w.to_ascii_lowercase();
+            if hide && w.len() == 1 && w.chars().all(|c| c.is_ascii_digit()) {
+                words.push(w.to_string());
+                continue;
+            }
+            let secret = hide
+                || w.starts_with('$')
+                || (lw.starts_with("0x") && w.len() > 10);
+            words.push(if secret { "******".into() } else { w.to_string() });
+            hide = matches!(lw.as_str(), "password" | "secret" | "key" | "community")
+                && !secret;
+        }
+        out.push_str(&words.join(" "));
+        out.push('\n');
+    }
+    out
 }
 
 /// `show interface counters errors` : les erreurs cumulées de chaque port.
@@ -675,9 +817,50 @@ mod tests {
             "resources" => include_str!("../tests/fixtures/show_system_resources.json"),
             "temperature" => include_str!("../tests/fixtures/show_environment_temperature.json"),
             "snooping" => include_str!("../tests/fixtures/show_ip_dhcp_snooping_binding.json"),
+            "vlan" => include_str!("../tests/fixtures/show_vlan_brief.json"),
+            "trunk" => include_str!("../tests/fixtures/show_interface_trunk.json"),
             _ => unreachable!(),
         };
         serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn vlans_and_trunks() {
+        let v = vlans(&fx("vlan"));
+        let ids: Vec<(u32, &str, &str)> = v.iter().map(|x| (x.id, x.name.as_str(), x.state.as_str())).collect();
+        assert_eq!(
+            ids,
+            [(1, "default", "active"), (110, "MEDIA-A", "active"), (130, "PTP", "suspend"), (999, "VLAN0999", "shutdown")]
+        );
+        assert_eq!(v[1].ports, ["Eth1/1", "Eth1/9", "Eth1/49"]);
+        assert_eq!(v[3].ports, ["Eth1/30", "Eth1/31", "Eth1/32"]);
+        assert!(v[2].ports.is_empty());
+        let t = trunks(&fx("trunk"));
+        assert_eq!(
+            t,
+            [Trunk {
+                name: "Eth1/49".into(),
+                native: 1,
+                allowed: "1,110,130".into()
+            }]
+        );
+        assert!(in_list("1,110-120", 115) && in_list("all", 7) && !in_list("none", 1) && !in_list("1,110", 11));
+        assert_eq!(if_list("Ethernet1/1-3, port-channel10"), ["Eth1/1", "Eth1/2", "Eth1/3", "Po10"]);
+        assert!(vlans(&Value::Null).is_empty() && trunks(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn secrets_masked() {
+        let c = "username admin password 5 $5$AB$xyz  role network-admin\n\
+                 snmp-server user admin network-admin auth md5 0x7b1d6f0c0a8e44b2 priv 0x2e9f4a1b7c3d5e6f localizedkey\n\
+                 snmp-server community strata-ro group network-operator\n  key-chain x\n  description KEY RACK\n";
+        let m = mask_secrets(c);
+        assert_eq!(
+            m,
+            "username admin password 5 ****** role network-admin\n\
+             snmp-server user admin network-admin auth md5 ****** priv ****** localizedkey\n\
+             snmp-server community ****** group network-operator\n  key-chain x\n  description KEY RACK\n"
+        );
     }
 
     #[test]

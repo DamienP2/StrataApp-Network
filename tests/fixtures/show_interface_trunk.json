@@ -1,0 +1,11 @@
+{
+  "TABLE_interface": {
+    "ROW_interface": {"interface": "Ethernet1/49", "native": "1", "status": "trunking", "portchannel": "--"}
+  },
+  "TABLE_allowed_vlans": {
+    "ROW_allowed_vlans": {"interface": "Ethernet1/49", "allowedvlans": "1,110,130"}
+  },
+  "TABLE_stp_forward": {
+    "ROW_stp_forward": {"interface": "Ethernet1/49", "stpforward": "1,110"}
+  }
+}

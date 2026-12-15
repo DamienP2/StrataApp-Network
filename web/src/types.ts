@@ -171,11 +171,21 @@ export interface SwEvent {
   value: string;
 }
 
+/** Un VLAN d'un switch : ses ports sans étiquette (accès, natif) et avec (trunk). */
+export interface Vlan {
+  id: number;
+  name: string;
+  state: string;
+  untagged: string[];
+  tagged: string[];
+}
+
 export interface SwitchFull extends SwitchSum {
   ports: Port[];
   mcast: McastGroup[];
   log: SwEvent[];
   ptpPorts: [string, string][];
+  vlans?: Vlan[];
 }
 
 export interface TNode {

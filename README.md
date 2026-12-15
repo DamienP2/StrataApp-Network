@@ -60,7 +60,13 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   de mot), partie trouvée surlignée, flèches, Entrée, Échap.
 - **Switchs** : Cisco Nexus relevés en SSH toutes les 10 s (NX-OS, commandes `| json`) : version,
   interfaces et erreurs, groupes IGMP et routes multicast, PTP, voisins LLDP, table MAC,
-  ressources, températures. Façade des ports, journal, coupure d'un port.
+  ressources, températures, VLAN (`show vlan brief`, `show interface trunk`). Façade des ports,
+  journal, coupure d'un port. Onglet « VLAN » : n°, nom, état (s'il n'est pas actif), ports non
+  tagués (accès d'après `show interface status`, VLAN natif d'un trunk) et tagués (trunk, VLAN
+  permis), en plages (`Eth1/1-48`). « Configuration » (droit `network.switches`) : la
+  `show running-config` lue à l'ouverture, en lecture seule, rangée par sections (Général,
+  Fonctions, Accès, PTP, VLAN, Routage, Interfaces) avec recherche ; mots de passe, clés,
+  empreintes et communautés SNMP masqués (`******`) par le serveur.
 - **Topologie** : déduite des voisins LLDP entre switchs et des tables MAC pour les équipements ;
   une vue par plage (les liens qui portent une adresse de la plage) ou tout. Un switch peut porter
   le réseau multicast A ou B (placement, écarts multicast) ; le rouge et le bleu sont réservés au
@@ -131,7 +137,7 @@ switch est retenue à la première connexion et vérifiée ensuite. Droit `netwo
 ## Droits
 
 `network.access` (voir), `network.manage` (équipements, plan, scan), `network.switches` (switchs,
-identifiants, couper un port).
+identifiants, configuration, couper un port).
 
 ## Développement
 

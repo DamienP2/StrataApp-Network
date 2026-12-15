@@ -1031,6 +1031,9 @@ impl World {
             return Ok(String::new());
         }
         let c = cmd.trim_end_matches(" | json").trim();
+        if c == "show running-config" {
+            return Ok(self.running_config(sw));
+        }
         let v = match c {
             "show version" => self.version(sw),
             "show interface" => self.interfaces(sw),
@@ -1049,6 +1052,8 @@ impl World {
             "show lldp neighbors detail" => self.lldp(sw),
             "show ip dhcp snooping binding" => self.snooping(sw),
             "show mac address-table" => self.macs(sw),
+            "show vlan brief" => self.vlan_brief(sw),
+            "show interface trunk" => self.trunk(sw),
             "show system resources" => {
                 let cpu = 9.0
                     + (sw.ports % 7) as f64
@@ -1196,6 +1201,133 @@ impl World {
             N::B => "120",
             _ => "10",
         }
+    }
+
+    fn vlan_name(sw: &Sw) -> &'static str {
+        match sw.net {
+            N::A => "MEDIA-A",
+            N::B => "MEDIA-B",
+            _ => "GESTION",
+        }
+    }
+
+    /// Les ports en trunk : ceux vers un autre switch, sauf sur le réseau de gestion.
+    fn is_trunk(sw: &Sw, i: usize) -> bool {
+        matches!(sw.plugs[i], Plug::Sw(..)) && sw.net != N::G
+    }
+
+    /// Des ports en liste NX-OS : `Ethernet1/1-4,Ethernet1/6`.
+    fn if_ranges(ports: &[usize]) -> String {
+        let mut out: Vec<String> = Vec::new();
+        let mut k = 0;
+        while k < ports.len() {
+            let mut j = k;
+            while j + 1 < ports.len() && ports[j + 1] == ports[j] + 1 {
+                j += 1;
+            }
+            out.push(if j > k {
+                format!("Ethernet1/{}-{}", ports[k] + 1, ports[j] + 1)
+            } else {
+                format!("Ethernet1/{}", ports[k] + 1)
+            });
+            k = j + 1;
+        }
+        out.join(",")
+    }
+
+    fn vlan_brief(&self, sw: &Sw) -> Value {
+        let n = sw.ports as usize;
+        let access: Vec<usize> = (0..n).filter(|&i| !Self::is_trunk(sw, i)).collect();
+        let trunks: Vec<usize> = (0..n).filter(|&i| Self::is_trunk(sw, i)).collect();
+        let mut media = trunks.clone();
+        media.extend(&access);
+        media.sort();
+        let row = |id: u32, name: &str, ports: &[usize]| {
+            json!({"vlanshowbr-vlanid": id, "vlanshowbr-vlanid-utf": id, "vlanshowbr-vlanname": name, "vlanshowbr-vlanstate": "active",
+                   "vlanshowbr-shutstate": "noshutdown", "vlanshowplist-ifidx": Self::if_ranges(ports)})
+        };
+        let id: u32 = Self::vlan(sw).parse().unwrap_or(1);
+        let mut rows = vec![row(1, "default", &trunks), row(id, Self::vlan_name(sw), &media)];
+        if sw.net != N::G {
+            rows.push(row(999, "UNUSED", &[]));
+        }
+        json!({"TABLE_vlanbriefxbrief": {"ROW_vlanbriefxbrief": rows}})
+    }
+
+    fn trunk(&self, sw: &Sw) -> Value {
+        let trunks: Vec<usize> = (0..sw.ports as usize).filter(|&i| Self::is_trunk(sw, i)).collect();
+        if trunks.is_empty() {
+            return json!({});
+        }
+        let name = |i: usize| format!("Ethernet1/{}", i + 1);
+        let ifs: Vec<Value> = trunks
+            .iter()
+            .map(|&i| json!({"interface": name(i), "native": "1", "status": "trunking", "portchannel": "--"}))
+            .collect();
+        let allowed: Vec<Value> = trunks
+            .iter()
+            .map(|&i| json!({"interface": name(i), "allowedvlans": format!("1,{}", Self::vlan(sw))}))
+            .collect();
+        json!({"TABLE_interface": {"ROW_interface": ifs}, "TABLE_allowed_vlans": {"ROW_allowed_vlans": allowed}})
+    }
+
+    /// `show running-config` d'un switch simulé (du texte, avec des secrets à masquer).
+    fn running_config(&self, sw: &Sw) -> String {
+        let vlan = Self::vlan(sw);
+        let mut c = format!(
+            "!Command: show running-config\n!Running configuration last done at: Mon Dec 14 09:12:44 2026\n!Time: Tue Dec 15 17:20:00 2026\n\n\
+             version 10.4(3) Bios:version 05.47\nhostname {}\nvdc {} id 1\n  limit-resource vlan minimum 16 maximum 4094\n  limit-resource vrf minimum 2 maximum 4096\n\n",
+            sw.hostname, sw.hostname
+        );
+        for f in ["ssh", "lldp", "ptp", "interface-vlan"] {
+            c.push_str(&format!("feature {f}\n"));
+        }
+        if sw.net != N::G {
+            c.push_str("feature pim\n");
+        } else {
+            c.push_str("feature dhcp\n");
+        }
+        c.push_str("\nusername admin password 5 $5$NBPLDJ$Qm1kZk9xV2hQdXlKcG1hN0xvZWl2UkZ2  role network-admin\n");
+        c.push_str("username strata password 5 $5$HJGKFP$c3RyYXRhLW5ldHdvcmstcmVhZG9ubHk  role network-operator\n");
+        c.push_str("ip domain-lookup\nip domain-name regie.local\nip name-server 10.0.0.1 use-vrf management\n");
+        c.push_str("snmp-server user admin network-admin auth md5 0x7b1d6f0c0a8e44b2d3c1f09e5a6b7c8d priv 0x2e9f4a1b7c3d5e6f8091a2b3c4d5e6f7 localizedkey\n");
+        c.push_str("snmp-server community strata-ro group network-operator\n\n");
+        c.push_str(&format!(
+            "ptp source {}\nptp domain 127\nptp priority1 {}\nptp priority2 128\n\n",
+            sw.host,
+            if sw.role == Role::Spine { 100 } else { 128 }
+        ));
+        if sw.net != N::G {
+            c.push_str("ip pim ssm range 232.0.0.0/8\nip igmp snooping\n\n");
+        }
+        c.push_str(&format!("vlan 1,{vlan}\nvlan {vlan}\n  name {}\n", Self::vlan_name(sw)));
+        if sw.net != N::G {
+            c.push_str(&format!("  ip igmp snooping querier 10.{vlan}.0.1\nvlan 999\n  name UNUSED\n"));
+        }
+        c.push_str("\nvrf context management\n  ip route 0.0.0.0/0 10.0.0.254\n\n");
+        for i in 0..sw.ports as usize {
+            let (_, admin, ..) = self.port(sw, i);
+            c.push_str(&format!("interface Ethernet1/{}\n", i + 1));
+            let d = self.desc(sw, i);
+            if !d.is_empty() {
+                c.push_str(&format!("  description {d}\n"));
+            }
+            if Self::is_trunk(sw, i) {
+                c.push_str(&format!("  switchport mode trunk\n  switchport trunk allowed vlan 1,{vlan}\n"));
+            } else {
+                c.push_str(&format!("  switchport access vlan {vlan}\n"));
+            }
+            c.push_str("  mtu 9216\n");
+            if sw.net != N::G && !matches!(sw.plugs[i], Plug::None) {
+                c.push_str("  ptp\n");
+            }
+            c.push_str(if admin { "  no shutdown\n\n" } else { "  shutdown\n\n" });
+        }
+        c.push_str(&format!(
+            "interface mgmt0\n  vrf member management\n  ip address {}/24\n\nline console\nline vty\n  exec-timeout 30\nboot nxos bootflash:/nxos64-cs.10.4.3.F.bin\n",
+            sw.host
+        ));
+        c
     }
 
     fn status(&self, sw: &Sw) -> Value {
@@ -1419,6 +1551,15 @@ mod tests {
                 && g.source == Some(ENCODER_A.parse().unwrap())));
         assert!(st.groups.len() > 100);
         assert_eq!(st.lldp.len(), 2);
+        // Les VLAN : 110 en accès, les liens vers les spines en trunk.
+        assert_eq!(st.vlans.iter().map(|v| v.id).collect::<Vec<_>>(), [1, 110, 999]);
+        let media = &st.vlans[1];
+        assert!(media.untagged.contains(&"Eth1/1".to_string()) && !media.untagged.contains(&"Eth1/49".to_string()));
+        assert!(media.tagged.contains(&"Eth1/49".to_string()));
+        assert_eq!(st.vlans[0].untagged, media.tagged);
+        let cfg = crate::nxos::mask_secrets(&w.run("leaf-a1", "show running-config").unwrap());
+        assert!(cfg.contains("hostname ") && cfg.contains("interface Ethernet1/49\n  description "));
+        assert!(!cfg.contains("$5$") && !cfg.contains("0x7b1d") && !cfg.contains("strata-ro"));
         w.run(
             "leaf-a1",
             "configure terminal ; interface ethernet1/2 ; shutdown",

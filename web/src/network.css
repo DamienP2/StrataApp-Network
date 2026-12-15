@@ -287,3 +287,21 @@ a.st-btn { text-decoration: none; }
   .nw-topo { grid-template-columns: 1fr; }
   .nw-side { display: none; }
 }
+
+/* Switchs : VLAN, configuration */
+.nw-vstate { margin-left: 8px; }
+.st-modal.wide:has(.nw-cfg) { width: min(1360px, 100%); height: calc(100vh - 32px); }
+.nw-cfg { display: grid; grid-template-columns: 210px 1fr; gap: 16px; flex: 1; min-height: 0; }
+.nw-cfg-nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow: auto; }
+.nw-cfg-q { display: flex; align-items: center; gap: 8px; padding: 0 10px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text-3); }
+.nw-cfg-q input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 0; box-shadow: none; }
+.nw-cfg-sec { display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.nw-cfg-sec:hover { background: var(--panel-2); }
+.nw-cfg-body { min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); padding: 0 16px 16px; }
+.nw-cfg-body h3 { position: sticky; top: 0; margin: 0; padding: 12px 0 8px; background: var(--panel-2); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+.nw-cfg-text { font: 12px/1.6 var(--mono); }
+.nw-cfg-blk { padding: 2px 0; }
+.nw-cfg-blk .top { color: var(--text); white-space: pre-wrap; }
+.nw-cfg-blk .sub { color: var(--text-2); white-space: pre-wrap; }
+.nw-cfg-text mark { background: var(--panel-3); color: var(--text); border-radius: 3px; }
+.nw-cfg-wait { padding: 16px 0; }

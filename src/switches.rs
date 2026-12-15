@@ -121,6 +121,67 @@ impl Port {
     }
 }
 
+/// Un VLAN du switch : ses ports sans étiquette (accès, ou VLAN natif d'un trunk) et avec
+/// (trunk).
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Vlan {
+    pub id: u32,
+    pub name: String,
+    pub state: String,
+    pub untagged: Vec<String>,
+    pub tagged: Vec<String>,
+}
+
+/// Les VLAN d'après `show vlan brief`, leurs ports d'après `show interface status` (le VLAN d'un
+/// port en accès) et `show interface trunk` (natif, VLAN permis) ; un port listé par `show vlan
+/// brief` sans être un trunk connu est sans étiquette.
+pub fn vlans_of(defs: Vec<nxos::VlanDef>, status: &[nxos::Status], trunks: &[nxos::Trunk]) -> Vec<Vlan> {
+    let is_trunk = |p: &str| {
+        trunks.iter().any(|t| t.name == p) || status.iter().any(|s| s.name == p && s.vlan == "trunk")
+    };
+    let mut out: Vec<Vlan> = defs
+        .into_iter()
+        .map(|d| {
+            let mut untagged: Vec<String> = Vec::new();
+            let mut tagged: Vec<String> = Vec::new();
+            let put = |list: &mut Vec<String>, p: &str| {
+                if !list.iter().any(|x| x == p) {
+                    list.push(p.to_string());
+                }
+            };
+            for s in status.iter().filter(|s| s.vlan == d.id.to_string()) {
+                put(&mut untagged, &s.name);
+            }
+            for t in trunks {
+                if t.native == d.id {
+                    put(&mut untagged, &t.name);
+                } else if nxos::in_list(&t.allowed, d.id) {
+                    put(&mut tagged, &t.name);
+                }
+            }
+            for p in &d.ports {
+                if !is_trunk(p) {
+                    put(&mut untagged, p);
+                } else if !untagged.contains(p) && trunks.iter().all(|t| t.name != *p) {
+                    put(&mut tagged, p);
+                }
+            }
+            untagged.sort_by_key(|p| port_index(p));
+            tagged.sort_by_key(|p| port_index(p));
+            Vlan {
+                id: d.id,
+                name: d.name,
+                state: d.state,
+                untagged,
+                tagged,
+            }
+        })
+        .collect();
+    out.sort_by_key(|v| v.id);
+    out
+}
+
 /// Un événement du journal d'un switch (le texte est fait par l'interface).
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +208,8 @@ pub struct SwState {
     pub macs: Vec<MacEntry>,
     /// Les baux vus par le DHCP snooping (vide sans snooping).
     pub dhcp: Vec<Binding>,
+    /// Les VLAN (vide si le switch ne répond pas à `show vlan brief`).
+    pub vlans: Vec<Vlan>,
     pub cpu: Option<f64>,
     pub mem: Option<f64>,
     pub temp: Option<f64>,
@@ -225,7 +288,13 @@ pub fn assemble(out: &HashMap<&str, Value>, prev: &SwState, now: u64) -> SwState
             value: String::new(),
         });
     }
-    let status: HashMap<String, nxos::Status> = nxos::status(get("show interface status"))
+    let status_list = nxos::status(get("show interface status"));
+    st.vlans = vlans_of(
+        nxos::vlans(get("show vlan brief")),
+        &status_list,
+        &nxos::trunks(get("show interface trunk")),
+    );
+    let status: HashMap<String, nxos::Status> = status_list
         .into_iter()
         .map(|s| (s.name.clone(), s))
         .collect();
@@ -657,6 +726,26 @@ impl Switches {
         Ok(())
     }
 
+    /// La configuration en cours (`show running-config`), sans ses secrets.
+    pub async fn config(&self, id: &str) -> Result<String, String> {
+        let def = self
+            .defs
+            .read()
+            .unwrap()
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .ok_or("no such switch")?;
+        let slot = self.link(&def).await?;
+        let l = slot.lock().await;
+        let link = l.as_ref().ok_or("no link")?;
+        let out = link.run("show running-config").await?;
+        if out.trim_start().starts_with('%') {
+            return Err(out.trim().to_string());
+        }
+        Ok(nxos::mask_secrets(&out))
+    }
+
     /// Essaie une fiche (sans l'enregistrer) : le modèle et la version, ou l'erreur.
     pub async fn test(&self, def: &SwitchDef, secret: Option<Secret>) -> Result<Version, String> {
         if let Some(w) = &self.demo {
@@ -739,6 +828,27 @@ mod tests {
             ("up", "110", "Master", 3)
         );
         assert_eq!(p("Eth1/20").state, "off");
+        // Les VLAN : Eth1/49 en trunk (natif 1), les autres en accès.
+        let vl: Vec<(u32, Vec<&str>, Vec<&str>)> = st
+            .vlans
+            .iter()
+            .map(|v| {
+                (
+                    v.id,
+                    v.untagged.iter().map(String::as_str).collect(),
+                    v.tagged.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            vl,
+            [
+                (1, vec!["Eth1/20", "Eth1/49"], vec![]),
+                (110, vec!["Eth1/1", "Eth1/9"], vec!["Eth1/49"]),
+                (130, vec![], vec!["Eth1/49"]),
+                (999, vec!["Eth1/30", "Eth1/31", "Eth1/32"], vec![]),
+            ]
+        );
         assert_eq!(p("Eth1/49").ptp, "Slave");
         assert_eq!(st.groups.len(), 4);
         assert_eq!(st.tone(), "ok");

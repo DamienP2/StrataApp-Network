@@ -1,0 +1,10 @@
+{
+  "TABLE_vlanbriefxbrief": {
+    "ROW_vlanbriefxbrief": [
+      {"vlanshowbr-vlanid": 1, "vlanshowbr-vlanid-utf": 1, "vlanshowbr-vlanname": "default", "vlanshowbr-vlanstate": "active", "vlanshowbr-shutstate": "noshutdown", "vlanshowplist-ifidx": "Ethernet1/20,Ethernet1/49"},
+      {"vlanshowbr-vlanid": 110, "vlanshowbr-vlanid-utf": 110, "vlanshowbr-vlanname": "MEDIA-A", "vlanshowbr-vlanstate": "active", "vlanshowbr-shutstate": "noshutdown", "vlanshowplist-ifidx": "Ethernet1/1,Ethernet1/9,Ethernet1/49"},
+      {"vlanshowbr-vlanid": 130, "vlanshowbr-vlanid-utf": 130, "vlanshowbr-vlanname": "PTP", "vlanshowbr-vlanstate": "suspend", "vlanshowbr-shutstate": "noshutdown"},
+      {"vlanshowbr-vlanid": 999, "vlanshowbr-vlanid-utf": 999, "vlanshowbr-vlanname": "VLAN0999", "vlanshowbr-vlanstate": "active", "vlanshowbr-shutstate": "shutdown", "vlanshowplist-ifidx": "Ethernet1/30-32"}
+    ]
+  }
+}
