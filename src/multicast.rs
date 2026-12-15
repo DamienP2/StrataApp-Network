@@ -11,6 +11,9 @@
 //! (F = 2n − 1), Audio 2 (F = 2n) et l'ANC s'il est activé (2110-40, F = n). Les données 2110-41
 //! et -43 gardent leur port mais restent hors des flux (des essences à part, leur F à elles).
 //!
+//! Une essence peut avoir son adresse A, B ou son port saisis à la main (`Manual`) : ils passent
+//! avant la convention, partout (contrôles, écarts, CSV).
+//!
 //! Au-delà de F 254, le 3e octet passe à ID + (F − 1) div 254 et le 4e à (F − 1) mod 254 + 1 :
 //! chaque ID ainsi pris est réservé à l'équipement.
 use serde::{Deserialize, Serialize};
@@ -146,6 +149,17 @@ impl Conv {
             id: id_eff,
             f,
         })
+    }
+
+    /// Les adresses d'une essence du plan : celles de la convention, sauf ce qui est saisi à la
+    /// main.
+    pub fn at(&self, id: u32, x: &Ess) -> Result<FlowAddr, ConvError> {
+        let mut a = self.address(id, x.part, x.f)?;
+        let m = x.manual;
+        a.a = m.a.unwrap_or(a.a);
+        a.b = m.b.unwrap_or(a.b);
+        a.port = m.port.unwrap_or(a.port);
+        Ok(a)
     }
 
     /// Le motif lisible : « 239.{E}{R}.{ID}.{F} ».
@@ -288,6 +302,24 @@ pub enum Issue {
 
 // ---------- Le plan par flux ----------
 
+/// Ce qui est saisi à la main pour une essence (absent : selon la convention).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Manual {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub a: Option<Ipv4Addr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub b: Option<Ipv4Addr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+impl Manual {
+    pub fn is_empty(&self) -> bool {
+        *self == Manual::default()
+    }
+}
+
 /// Un flux d'un émetteur : une vidéo, Audio 1, Audio 2 (leur norme ; aucune : absente) et l'ANC.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
@@ -301,6 +333,9 @@ pub struct Flow {
     pub audio: [Option<u8>; 2],
     /// L'ANC (2110-40).
     pub anc: bool,
+    /// Les adresses et ports saisis à la main, par essence.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub manual: BTreeMap<Slot, Manual>,
 }
 
 impl Flow {
@@ -312,6 +347,7 @@ impl Flow {
             video: Some(video),
             audio: [Some(audio), Some(audio)],
             anc,
+            manual: BTreeMap::new(),
         }
     }
 }
@@ -324,7 +360,7 @@ pub struct Extra {
 }
 
 /// La place d'une essence dans son flux.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub enum Slot {
     Video,
@@ -344,13 +380,15 @@ pub fn f_of(slot: Slot, n: u32) -> u32 {
     }
 }
 
-/// Une essence du plan : son flux (0 : hors flux), sa place, sa partie, son F.
+/// Une essence du plan : son flux (0 : hors flux), sa place, sa partie, son F, ce qui est saisi
+/// à la main.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Ess {
     pub flow: u32,
     pub slot: Slot,
     pub part: u8,
     pub f: u32,
+    pub manual: Manual,
 }
 
 /// Un émetteur du plan : un équipement, son ID, ses flux, ses données hors flux.
@@ -377,6 +415,7 @@ impl Emitter {
                         slot,
                         part,
                         f: f_of(slot, fl.n),
+                        manual: fl.manual.get(&slot).copied().unwrap_or_default(),
                     });
                 }
             };
@@ -391,6 +430,7 @@ impl Emitter {
                 slot: Slot::Extra,
                 part: x.part,
                 f: x.n,
+                manual: Manual::default(),
             });
         }
         v
@@ -543,7 +583,7 @@ pub fn validate(c: &Conv, emitters: &[Emitter]) -> Vec<Problem> {
     let mut seen: BTreeMap<Ipv4Addr, &str> = BTreeMap::new();
     for e in emitters {
         for x in e.essences() {
-            match c.address(e.id, x.part, x.f) {
+            match c.at(e.id, &x) {
                 Ok(a) => {
                     for addr in [a.a, a.b] {
                         match seen.get(&addr) {
@@ -574,23 +614,15 @@ pub fn validate(c: &Conv, emitters: &[Emitter]) -> Vec<Problem> {
     out
 }
 
-/// L'essence du plan qui porte cette adresse (A ou B) : l'émetteur et l'essence.
+/// L'essence du plan qui porte cette adresse (A ou B) : l'émetteur et l'essence (une adresse
+/// saisie à la main comprise ; celle de la convention qu'elle remplace n'en est plus).
 pub fn find<'a>(c: &Conv, emitters: &'a [Emitter], ip: Ipv4Addr) -> Option<(&'a Emitter, Ess)> {
-    let p = c.parse(ip).ok()?;
-    for e in emitters {
-        if !e.reserved().contains(&(p.id as u32)) {
-            continue;
-        }
-        let f = (p.id as u32 - e.id) * 254 + p.f as u32;
-        if let Some(x) = e
-            .essences()
+    emitters.iter().find_map(|e| {
+        e.essences()
             .into_iter()
-            .find(|x| family(x.part) == Some(p.family) && x.f == f)
-        {
-            return Some((e, x));
-        }
-    }
-    None
+            .find(|x| c.at(e.id, x).is_ok_and(|a| a.a == ip || a.b == ip))
+            .map(|x| (e, x))
+    })
 }
 
 #[cfg(test)]

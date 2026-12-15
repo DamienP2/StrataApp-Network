@@ -233,9 +233,11 @@ export interface Ess {
   seen: boolean;
   /** Une adresse du Core saisie à la main, hors de la convention. */
   manual?: boolean;
+  /** Ce qui est saisi à la main (un flux de Network). */
+  hand?: ('a' | 'b' | 'port')[];
 }
 
-/** Un flux d'un émetteur, comme dans le Core : une vidéo, deux audios, l'ANC (activable). */
+/** Un flux d'un émetteur, comme dans le Core : une vidéo, deux audios, l'ANC. */
 export interface Flow {
   n: number;
   name: string;

@@ -510,14 +510,21 @@ impl D {
         matches!(self.st, St::On | St::New)
     }
 
-    /// Son plan, en flux (décrit en suites par partie, comme avant 0.5.0).
+    /// Son plan, en flux (décrit en suites par partie, comme avant 0.5.0), l'ANC toujours là.
     fn plan(&self) -> (Vec<multicast::Flow>, Vec<multicast::Extra>) {
         let runs: Vec<Run> = self
             .runs
             .iter()
             .map(|&(part, count)| Run::new(part, count))
             .collect();
-        multicast::from_runs(&runs, &names_of(self.name))
+        let (mcast, extras) = multicast::from_runs(&runs, &names_of(self.name));
+        let mut d = Device {
+            mcast,
+            extras,
+            ..Device::default()
+        };
+        d.anc_always();
+        (d.mcast, d.extras)
     }
 
     fn emitter(&self) -> multicast::Emitter {

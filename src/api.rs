@@ -11,7 +11,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::Ipv4Addr,
     sync::Arc,
 };
@@ -55,6 +55,14 @@ pub fn routes() -> Router<Arc<App>> {
         .route(
             "/api/multicast/emitters/{device}/flows/{n}",
             put(put_flow).delete(delete_flow),
+        )
+        .route(
+            "/api/multicast/emitters/{device}/flows/{n}/{slot}",
+            put(put_addr),
+        )
+        .route(
+            "/api/multicast/emitters/{device}/convention",
+            post(to_convention),
         )
         .route("/api/multicast/flows", post(add_flows))
         .route("/api/multicast/fix", post(fix))
@@ -954,14 +962,14 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     })))
 }
 
-/// Des flux à ajouter : leur nombre, la norme de la vidéo et des deux audios, l'ANC, leur nom.
+/// Des flux à ajouter : leur nombre, la norme de la vidéo et des deux audios, leur nom (l'ANC
+/// toujours).
 #[derive(Deserialize, Clone)]
 #[serde(default)]
 struct NewFlows {
     count: u32,
     video: u8,
     audio: u8,
-    anc: bool,
     /// Tel quel pour un flux, « Nom 1 », « Nom 2 »… pour plusieurs.
     name: String,
 }
@@ -972,7 +980,6 @@ impl Default for NewFlows {
             count: 1,
             video: 20,
             audio: 30,
-            anc: false,
             name: String::new(),
         }
     }
@@ -1002,7 +1009,7 @@ impl NewFlows {
                     (x, 1) => x.to_string(),
                     (x, _) => format!("{x} {}", k + 1),
                 };
-                multicast::Flow::full(n, &name, self.video, self.audio, self.anc)
+                multicast::Flow::full(n, &name, self.video, self.audio, true)
             })
             .collect())
     }
@@ -1033,7 +1040,59 @@ fn plan_fits(
     if let Some(id) = id_taken(inv, core, &e.key, e.reserved()) {
         return Err(err(StatusCode::CONFLICT, format!("ID {id} already taken")));
     }
+    // Une adresse (saisie à la main, ou de la convention) déjà à une autre essence : refusée,
+    // sauf si elle l'était déjà.
+    let plan = plan::emitters(inv, core);
+    let before = plan
+        .iter()
+        .find(|x| x.key == e.key)
+        .map(|old| clashes(c, &plan, old))
+        .unwrap_or_default();
+    if let Some((ip, who)) = clashes(c, &plan, e)
+        .into_iter()
+        .find(|(ip, _)| !before.contains_key(ip))
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            format!("{ip} already used by {who}"),
+        ));
+    }
     Ok(())
+}
+
+/// Les adresses de `e` portées aussi par une autre de ses essences ou par un autre émetteur du
+/// plan, avec cet autre.
+fn clashes(
+    c: &multicast::Conv,
+    plan: &[multicast::Emitter],
+    e: &multicast::Emitter,
+) -> BTreeMap<Ipv4Addr, String> {
+    let mut owner: HashMap<Ipv4Addr, String> = HashMap::new();
+    for o in plan.iter().filter(|o| o.key != e.key) {
+        for x in o.essences() {
+            if let Ok(a) = c.at(o.id, &x) {
+                for ip in [a.a, a.b] {
+                    owner.entry(ip).or_insert_with(|| o.name.clone());
+                }
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for x in e.essences() {
+        if let Ok(a) = c.at(e.id, &x) {
+            for ip in [a.a, a.b] {
+                match owner.get(&ip) {
+                    Some(who) => {
+                        out.insert(ip, who.clone());
+                    }
+                    None => {
+                        owner.insert(ip, e.name.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Refusé pour l'émetteur du Core : ses flux se règlent dans le Core.
@@ -1128,7 +1187,6 @@ struct PreviewQ {
     count: u32,
     video: u8,
     audio: u8,
-    anc: bool,
 }
 
 impl Default for PreviewQ {
@@ -1139,7 +1197,6 @@ impl Default for PreviewQ {
             count: d.count,
             video: d.video,
             audio: d.audio,
-            anc: d.anc,
         }
     }
 }
@@ -1156,7 +1213,6 @@ async fn preview(
         count: q.count,
         video: q.video,
         audio: q.audio,
-        anc: q.anc,
         name: String::new(),
     };
     let core = s.core_emitter(&inv);
@@ -1212,20 +1268,10 @@ async fn add_flows(
 struct FlowEdit {
     /// "" : sans nom ; absent : inchangé.
     name: Option<String>,
-    /// L'ANC ; absent : inchangé.
-    anc: Option<bool>,
 }
 
-/// Renomme un flux, active ou coupe son ANC.
+/// Renomme un flux.
 fn edit_flow(d: &mut Device, n: u32, b: FlowEdit) -> ApiResult<()> {
-    if b.anc == Some(true) {
-        if let Some(x) = d.extras.iter().find(|x| x.n == n) {
-            return Err(err(
-                StatusCode::CONFLICT,
-                format!("ANC {n} already taken by ST 2110-{}", x.part),
-            ));
-        }
-    }
     let f = d
         .mcast
         .iter_mut()
@@ -1234,10 +1280,208 @@ fn edit_flow(d: &mut Device, n: u32, b: FlowEdit) -> ApiResult<()> {
     if let Some(name) = b.name {
         f.name = name.trim().to_string();
     }
-    if let Some(anc) = b.anc {
-        f.anc = anc;
-    }
     Ok(())
+}
+
+/// Une adresse A, B ou un port saisis à la main ("" ou 0 : selon la convention ; absent :
+/// inchangé).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct AddrEdit {
+    a: Option<String>,
+    b: Option<String>,
+    port: Option<u32>,
+}
+
+/// Une adresse de groupe multicast (224.0.0.0/4, hors du bloc local 224.0.0.0/24).
+fn mcast_ip(v: &str) -> Result<Ipv4Addr, String> {
+    let v = v.trim();
+    let ip: Ipv4Addr = v
+        .parse()
+        .map_err(|_| format!("{v} is not an IPv4 address"))?;
+    if !ip.is_multicast() || ip.octets()[..3] == [224, 0, 0] {
+        return Err(format!("{ip} is not a multicast group"));
+    }
+    Ok(ip)
+}
+
+/// La place d'une essence dans son flux, dans une URL.
+fn slot_of(v: &str) -> Option<multicast::Slot> {
+    use multicast::Slot;
+    Some(match v {
+        "video" => Slot::Video,
+        "audio1" => Slot::Audio1,
+        "audio2" => Slot::Audio2,
+        "anc" => Slot::Anc,
+        _ => return None,
+    })
+}
+
+/// La première essence du plan, autre que (`key`, `n`, `slot`), qui porte une de ces adresses.
+fn owner_of(
+    c: &multicast::Conv,
+    plan: &[multicast::Emitter],
+    skip: (&str, u32, multicast::Slot),
+    ips: &[Ipv4Addr],
+) -> Option<(Ipv4Addr, String)> {
+    plan.iter().find_map(|o| {
+        o.essences().into_iter().find_map(|x| {
+            if (o.key.as_str(), x.flow, x.slot) == skip {
+                return None;
+            }
+            let a = c.at(o.id, &x).ok()?;
+            let ip = ips.iter().find(|ip| **ip == a.a || **ip == a.b)?;
+            let who = match o.flows.iter().find(|f| f.n == x.flow) {
+                Some(f) if !f.name.is_empty() => format!("{} · {}", o.name, f.name),
+                Some(f) => format!("{} · {}", o.name, f.n),
+                None => o.name.clone(),
+            };
+            Some((*ip, who))
+        })
+    })
+}
+
+/// Saisit à la main l'adresse A, B ou le port d'une essence ; la valeur de la convention (ou
+/// vide) l'y remet. Refusé : une adresse qui n'est pas un groupe multicast, un port hors de 1 à
+/// 65535, A = B, une adresse déjà à une autre essence du plan.
+fn set_addr(
+    c: &multicast::Conv,
+    inv: &mut Inventory,
+    core: CoreEm,
+    device: &str,
+    n: u32,
+    slot: multicast::Slot,
+    b: &AddrEdit,
+) -> ApiResult<()> {
+    use multicast::Slot;
+    let bad = |m: String| err(StatusCode::BAD_REQUEST, m);
+    let mut e = emitter_in(inv, core, device)?;
+    let id = e.id;
+    let fl = e
+        .flows
+        .iter_mut()
+        .find(|f| f.n == n)
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no flow {n}")))?;
+    let part = match slot {
+        Slot::Video => fl.video,
+        Slot::Audio1 => fl.audio[0],
+        Slot::Audio2 => fl.audio[1],
+        Slot::Anc => fl.anc.then_some(40),
+        Slot::Extra => None,
+    }
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no such essence in flow {n}")))?;
+    let conv = c
+        .address(id, part, multicast::f_of(slot, n))
+        .map_err(|x| bad(x.to_string()))?;
+    let mut m = fl.manual.get(&slot).copied().unwrap_or_default();
+    let ip = |v: &str, def: Ipv4Addr| -> ApiResult<Option<Ipv4Addr>> {
+        if v.trim().is_empty() {
+            return Ok(None);
+        }
+        let ip = mcast_ip(v).map_err(bad)?;
+        Ok((ip != def).then_some(ip))
+    };
+    if let Some(v) = &b.a {
+        m.a = ip(v, conv.a)?;
+    }
+    if let Some(v) = &b.b {
+        m.b = ip(v, conv.b)?;
+    }
+    if let Some(p) = b.port {
+        if p > 65535 {
+            return Err(bad(format!("port {p} out of 1-65535")));
+        }
+        m.port = (p != 0 && p != conv.port as u32).then_some(p as u16);
+    }
+    let (a, bb) = (m.a.unwrap_or(conv.a), m.b.unwrap_or(conv.b));
+    if a == bb {
+        return Err(bad(format!("{a} on both A and B")));
+    }
+    if m.is_empty() {
+        fl.manual.remove(&slot);
+    } else {
+        fl.manual.insert(slot, m);
+    }
+    let mut plan = plan::emitters(inv, core);
+    if let Some(x) = plan.iter_mut().find(|x| x.key == device) {
+        *x = e.clone();
+    }
+    if let Some((ip, who)) = owner_of(c, &plan, (device, n, slot), &[a, bb]) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            format!("{ip} already used by {who}"),
+        ));
+    }
+    let d = inv.devices.iter_mut().find(|x| x.id == device).unwrap();
+    d.mcast = e.flows;
+    Ok(())
+}
+
+async fn put_addr(
+    State(s): State<Arc<App>>,
+    me: User,
+    Path((device, n, slot)): Path<(String, u32, String)>,
+    Json(b): Json<AddrEdit>,
+) -> ApiResult<Json<Value>> {
+    manage(&s, &me)?;
+    let slot = slot_of(&slot).ok_or_else(|| err(StatusCode::NOT_FOUND, "no such essence"))?;
+    let c = s.convention();
+    {
+        let _w = s.write.lock().unwrap();
+        let mut inv = s.inv.write().unwrap();
+        let core = s.core_emitter(&inv);
+        set_addr(&c, &mut inv, core.as_ref(), &device, n, slot, &b)?;
+    }
+    s.save_inv();
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Remet selon la convention les adresses et ports saisis à la main d'un flux (`n`), ou de
+/// tout l'émetteur ; refusé si une adresse de la convention est déjà prise. Le nombre d'essences
+/// remises.
+fn reset_conv(
+    c: &multicast::Conv,
+    inv: &mut Inventory,
+    core: CoreEm,
+    device: &str,
+    n: Option<u32>,
+) -> ApiResult<usize> {
+    let mut e = emitter_in(inv, core, device)?;
+    let mut k = 0;
+    for f in e.flows.iter_mut().filter(|f| n.is_none_or(|n| f.n == n)) {
+        k += f.manual.len();
+        f.manual.clear();
+    }
+    plan_fits(c, inv, core, &e)?;
+    let d = inv.devices.iter_mut().find(|x| x.id == device).unwrap();
+    d.mcast = e.flows;
+    Ok(k)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ResetIn {
+    /// Un flux ; absent : tous.
+    n: Option<u32>,
+}
+
+async fn to_convention(
+    State(s): State<Arc<App>>,
+    me: User,
+    Path(device): Path<String>,
+    Json(b): Json<ResetIn>,
+) -> ApiResult<Json<Value>> {
+    manage(&s, &me)?;
+    let c = s.convention();
+    let k = {
+        let _w = s.write.lock().unwrap();
+        let mut inv = s.inv.write().unwrap();
+        let core = s.core_emitter(&inv);
+        reset_conv(&c, &mut inv, core.as_ref(), &device, b.n)?
+    };
+    s.save_inv();
+    tracing::info!("{k} essence(s) of {device} back to the convention by {}", me.name);
+    Ok(Json(json!({ "reset": k })))
 }
 
 async fn put_flow(
@@ -1375,8 +1619,8 @@ fn emitter_edit(
         .essences()
         .iter()
         .filter(|x| {
-            c.address(old.id, x.part, x.f).ok().map(|a| a.a)
-                != c.address(new.id, x.part, x.f).ok().map(|a| a.a)
+            c.at(old.id, x).ok().map(|a| (a.a, a.b))
+                != c.at(new.id, x).ok().map(|a| (a.a, a.b))
         })
         .count();
     let r = new.reserved();
@@ -1586,10 +1830,9 @@ mod tests {
         inv
     }
 
-    fn new(count: u32, anc: bool, name: &str) -> NewFlows {
+    fn new(count: u32, name: &str) -> NewFlows {
         NewFlows {
             count,
-            anc,
             name: name.into(),
             ..NewFlows::default()
         }
@@ -1599,7 +1842,7 @@ mod tests {
     fn previews() {
         let c = Conv::default();
         let inv = inv();
-        let p = preview_of(&c, &inv, None, "mix", &new(2, true, "")).unwrap();
+        let p = preview_of(&c, &inv, None, "mix", &new(2, "")).unwrap();
         assert_eq!(p["count"], 2);
         let f = &p["flows"][0];
         assert_eq!(f["n"], 131);
@@ -1616,12 +1859,12 @@ mod tests {
         assert_eq!(p["clash"], json!([]));
         assert_eq!(p["reserve"], Value::Null);
         // Au-delà de F 508, l'ID 32 (celui de CAM) serait pris.
-        let p = preview_of(&c, &inv, None, "mix", &new(200, false, "")).unwrap();
+        let p = preview_of(&c, &inv, None, "mix", &new(200, "")).unwrap();
         assert_eq!((&p["clash"], &p["reserve"]), (&json!([32]), &json!([30, 32])));
         assert_eq!(p["flows"].as_array().unwrap().len(), 50);
         let mut inv2 = inv.clone();
         inv2.devices[0].id2110 = 254;
-        let p = preview_of(&c, &inv2, None, "mix", &new(1, false, "")).unwrap();
+        let p = preview_of(&c, &inv2, None, "mix", &new(1, "")).unwrap();
         assert_eq!(p["error"], json!({ "id": 255 }));
         // Une norme qui n'est pas de la vidéo ; un équipement sans ID.
         let bad = NewFlows {
@@ -1629,14 +1872,14 @@ mod tests {
             ..NewFlows::default()
         };
         assert!(preview_of(&c, &inv, None, "mix", &bad).is_err());
-        assert!(preview_of(&c, &inv, None, "x", &new(1, false, "")).is_err());
+        assert!(preview_of(&c, &inv, None, "x", &new(1, "")).is_err());
     }
 
     #[test]
     fn flows_added_renamed_and_deleted() {
         let c = Conv::default();
         let mut inv = inv();
-        assert_eq!(add_to(&c, &mut inv, None, "cam", &new(2, true, "Plateau")).unwrap(), 2);
+        assert_eq!(add_to(&c, &mut inv, None, "cam", &new(2, "Plateau")).unwrap(), 2);
         let names: Vec<&str> = inv.devices[1].mcast.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["Plateau 1", "Plateau 2"]);
         assert!(inv.devices[1].mcast.iter().all(|f| f.anc));
@@ -1646,41 +1889,89 @@ mod tests {
             1,
             FlowEdit {
                 name: Some(" Large ".into()),
-                anc: Some(false),
             },
         )
         .unwrap();
-        assert_eq!((d.mcast[0].name.as_str(), d.mcast[0].anc), ("Large", false));
+        assert_eq!((d.mcast[0].name.as_str(), d.mcast[0].anc), ("Large", true));
         assert!(edit_flow(d, 9, FlowEdit::default()).is_err());
         // Un flux supprimé : son numéro est repris par le suivant.
         d.mcast.retain(|f| f.n != 1);
-        add_to(&c, &mut inv, None, "cam", &new(1, false, "Serré")).unwrap();
+        add_to(&c, &mut inv, None, "cam", &new(1, "Serré")).unwrap();
         let ns: Vec<(u32, &str)> = inv.devices[1]
             .mcast
             .iter()
             .map(|f| (f.n, f.name.as_str()))
             .collect();
         assert_eq!(ns, [(1, "Serré"), (2, "Plateau 2")]);
-        // Une donnée 2110-41 en F 3 : le flux 3 est sauté, l'ANC du flux 3 refusé.
+        // Une donnée 2110-41 en F 3 : le flux 3 est sauté.
         inv.devices[1].extras.push(Extra { part: 41, n: 3 });
-        add_to(&c, &mut inv, None, "cam", &new(1, false, "")).unwrap();
+        add_to(&c, &mut inv, None, "cam", &new(1, "")).unwrap();
         assert_eq!(inv.devices[1].mcast.last().unwrap().n, 4);
-        let d = &mut inv.devices[1];
-        d.mcast.push(Flow::full(3, "", 20, 30, false));
-        let anc = FlowEdit {
-            anc: Some(true),
-            ..FlowEdit::default()
-        };
-        assert_eq!(edit_flow(d, 3, anc).unwrap_err().0, StatusCode::CONFLICT);
         // L'ID de CAM pris par le mélangeur s'il grandissait : refusé.
         assert_eq!(
-            add_to(&c, &mut inv, None, "mix", &new(200, false, ""))
+            add_to(&c, &mut inv, None, "mix", &new(200, ""))
                 .unwrap_err()
                 .0,
             StatusCode::CONFLICT
         );
-        assert!(add_to(&c, &mut inv, None, "x", &new(1, false, "")).is_err());
+        assert!(add_to(&c, &mut inv, None, "x", &new(1, "")).is_err());
         // L'inventaire relu garde les flux.
+        let back: Inventory = serde_json::from_str(&serde_json::to_string(&inv).unwrap()).unwrap();
+        assert_eq!(back, inv);
+    }
+
+    #[test]
+    fn addresses_by_hand() {
+        use multicast::Slot;
+        let c = Conv::default();
+        let mut inv = inv();
+        add_to(&c, &mut inv, None, "cam", &new(2, "")).unwrap();
+        let ed = |a: &str, b: Option<&str>, port: Option<u32>| AddrEdit {
+            a: Some(a.into()),
+            b: b.map(Into::into),
+            port,
+        };
+        // A et le port saisis : B reste selon la convention.
+        set_addr(&c, &mut inv, None, "cam", 1, Slot::Video, &ed("239.100.0.1", None, Some(5004))).unwrap();
+        let e = plan::emitter_of(&inv.devices[1]);
+        let x = e.essences()[0];
+        let a = c.at(e.id, &x).unwrap();
+        assert_eq!((a.a, a.b, a.port), ("239.100.0.1".parse().unwrap(), "239.22.32.1".parse().unwrap(), 5004));
+        let plan = plan::emitters(&inv, None);
+        assert_eq!(multicast::find(&c, &plan, "239.100.0.1".parse().unwrap()).unwrap().1.slot, Slot::Video);
+        // L'adresse de la convention qu'elle remplace n'est plus au plan.
+        assert!(multicast::find(&c, &plan, "239.21.32.1".parse().unwrap()).is_none());
+        let csv = plan::csv(&c, &plan, &HashMap::new());
+        assert!(csv.contains(";Vidéo;ST 2110-20;239.100.0.1;239.22.32.1;5004;"), "{csv}");
+        // Refusés : pas un groupe, le bloc local, A = B, un port trop grand, une adresse prise.
+        let bad = |inv: &mut Inventory, b: AddrEdit| set_addr(&c, inv, None, "cam", 2, Slot::Video, &b).unwrap_err().0;
+        assert_eq!(bad(&mut inv, ed("10.0.0.1", None, None)), StatusCode::BAD_REQUEST);
+        assert_eq!(bad(&mut inv, ed("224.0.0.5", None, None)), StatusCode::BAD_REQUEST);
+        assert_eq!(bad(&mut inv, ed("239.22.32.2", None, None)), StatusCode::BAD_REQUEST);
+        assert_eq!(bad(&mut inv, ed("", None, Some(70000))), StatusCode::BAD_REQUEST);
+        assert_eq!(bad(&mut inv, ed("239.100.0.1", None, None)), StatusCode::CONFLICT);
+        assert_eq!(bad(&mut inv, ed("239.21.30.5", None, None)), StatusCode::CONFLICT);
+        assert!(set_addr(&c, &mut inv, None, "cam", 9, Slot::Video, &ed("239.100.0.9", None, None)).is_err());
+        // La valeur de la convention n'est plus « à la main ».
+        set_addr(&c, &mut inv, None, "cam", 1, Slot::Video, &ed("239.21.32.1", None, None)).unwrap();
+        assert_eq!(inv.devices[1].mcast[0].manual[&Slot::Video].port, Some(5004));
+        set_addr(&c, &mut inv, None, "cam", 1, Slot::Video, &ed("", None, Some(0))).unwrap();
+        assert!(inv.devices[1].mcast[0].manual.is_empty());
+        // Selon la convention : un flux, ou tous.
+        set_addr(&c, &mut inv, None, "cam", 1, Slot::Anc, &ed("239.100.0.2", Some("239.100.0.3"), None)).unwrap();
+        set_addr(&c, &mut inv, None, "cam", 2, Slot::Audio2, &ed("239.100.0.4", None, None)).unwrap();
+        assert_eq!(reset_conv(&c, &mut inv, None, "cam", Some(2)).unwrap(), 1);
+        assert_eq!(inv.devices[1].mcast[0].manual.len(), 1);
+        // L'adresse de la convention prise par une saisie d'un autre : refusé.
+        set_addr(&c, &mut inv, None, "cam", 1, Slot::Video, &ed("239.100.0.5", None, None)).unwrap();
+        set_addr(&c, &mut inv, None, "mix", 1, Slot::Video, &ed("239.21.32.1", None, None)).unwrap();
+        assert_eq!(reset_conv(&c, &mut inv, None, "cam", None).unwrap_err().0, StatusCode::CONFLICT);
+        set_addr(&c, &mut inv, None, "mix", 1, Slot::Video, &ed("", None, None)).unwrap();
+        assert_eq!(reset_conv(&c, &mut inv, None, "cam", None).unwrap(), 2);
+        // Un ajout de flux qui prendrait une adresse saisie ailleurs : refusé.
+        set_addr(&c, &mut inv, None, "mix", 1, Slot::Video, &ed("239.21.32.3", None, None)).unwrap();
+        assert_eq!(add_to(&c, &mut inv, None, "cam", &new(1, "")).unwrap_err().0, StatusCode::CONFLICT);
+        // L'inventaire relu garde les saisies.
         let back: Inventory = serde_json::from_str(&serde_json::to_string(&inv).unwrap()).unwrap();
         assert_eq!(back, inv);
     }
@@ -1856,12 +2147,12 @@ mod tests {
         let core = plan::core_emitter("cam", "CAM", &cc);
         let core = Some(&core);
         assert_eq!(
-            add_to(&c, &mut inv, core, "cam", &new(1, false, ""))
+            add_to(&c, &mut inv, core, "cam", &new(1, ""))
                 .unwrap_err()
                 .0,
             StatusCode::CONFLICT
         );
-        assert!(preview_of(&c, &inv, core, "cam", &new(1, false, "")).is_err());
+        assert!(preview_of(&c, &inv, core, "cam", &new(1, "")).is_err());
         assert_eq!(
             emitter_edit(&c, &inv, core, "cam", 40).unwrap_err().0,
             StatusCode::CONFLICT

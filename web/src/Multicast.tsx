@@ -1,18 +1,19 @@
 // La page Multicast : le plan d'adressage ST 2110 par émetteur, flux par flux comme dans le Core
-// (une vidéo, Audio 1, Audio 2, l'ANC activable), chaque essence avec ses adresses A et B et son
-// port, selon la convention du Core (montrée ici, réglée dans le Core : Flux › 2110 ›
-// Convention). Ajouter, renommer, supprimer un flux ; un émetteur modifié (nom, ID) ou retiré du
-// plan ; l'export CSV et les écarts vus sur les switchs. L'émetteur du Core montre ses flux
-// envoyés, en lecture seule.
+// (une vidéo, Audio 1, Audio 2, l'ANC), chaque essence avec ses adresses A et B et son port
+// (`239.21.23.1:20000`), selon la convention du Core (montrée ici, réglée dans le Core : Flux ›
+// 2110 › Convention) ; une adresse ou un port se saisit en place, « Convention » les remet.
+// Ajouter, renommer, supprimer un flux ; un émetteur modifié (nom, ID) ou retiré du plan ; l'export
+// CSV et les écarts vus sur les switchs. L'émetteur du Core montre ses flux envoyés, en lecture
+// seule.
 import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react';
-import { Ellipsis, Pencil, Radio } from 'lucide-react';
-import { Dropdown, Empty, Field, Modal, Switch, confirmDialog, openContextMenu, t, tn, toast, type MenuItem } from '@strata/ui';
+import { Ellipsis, Pencil, Radio, RotateCcw } from 'lucide-react';
+import { Dropdown, Empty, Field, Modal, confirmDialog, openContextMenu, t, tn, toast, type MenuItem } from '@strata/ui';
 import { api } from './api';
 import { DevicePick } from './DevicePick';
 import { friendly } from './errors';
-import { ESS_KEYS, ESS_LABEL, NORMS, essOf, lineName, pattern, portOf, type EssKey } from './plan';
+import { ESS_KEYS, ESS_LABEL, NORMS, essOf, handOf, lineName, mcastOk, pattern, portIn, type EssKey, type HandField } from './plan';
 import { usePoll } from './poll';
-import type { Convention, Deviation, Emitter, Ess, Flow, Mcast, Me, Preview, Problem } from './types';
+import type { Deviation, Emitter, Ess, Flow, Mcast, Me, Preview, Problem } from './types';
 import { BottomTabs, Dot, NetDot, PART_NAME, download } from './ui';
 
 type Tab = '' | 'video' | 'audio' | 'anc' | 'x';
@@ -24,11 +25,8 @@ const DEF: Record<EssKey, number> = { video: 20, audio1: 30, audio2: 30, anc: 40
 
 const reservedText = (e: Emitter) => (e.reserved[1] > e.reserved[0] ? `${e.reserved[0]}–${e.reserved[1]}` : `${e.reserved[0]}`);
 
-/** « 6 flux · 2 ANC ». */
-function flowsText(e: Emitter): string {
-  const anc = e.flows.filter((f) => f.anc).length;
-  return [t('{n} flows', { n: e.flows.length }), anc ? `${anc} ANC` : ''].filter(Boolean).join(' · ');
-}
+/** Les essences saisies à la main d'un flux. */
+const handCount = (f: Flow) => ESS_KEYS.filter((k) => handOf(essOf(f, k) ?? {}).length > 0).length;
 
 function problemText(p: Problem): string {
   if (p.kind === 'duplicate') return t('{addr} used twice ({a}, {b})', { addr: p.addr, a: p.a, b: p.b });
@@ -97,7 +95,7 @@ export function Multicast({ me }: { me: Me }) {
             >
               <span className="id">{reservedText(x).replace('–', '-')}</span>
               <b>{x.name}</b>
-              <span className="s">{flowsText(x)}</span>
+              <span className="s">{t('{n} flows', { n: x.flows.length })}</span>
             </div>
           ))}
         </div>
@@ -116,7 +114,30 @@ export function Multicast({ me }: { me: Me }) {
               onFlow={() => setFlow(true)}
               onMenu={(ev) => openContextMenu(ev, menu(e))}
               onName={(n, name) => call('PUT', flowPath(e, n), { name }).then(() => undefined)}
-              onAnc={(n, on) => void call('PUT', flowPath(e, n), { anc: on })}
+              onAddr={(n, k, field, v) => {
+                if (field === 'port') {
+                  const p = portIn(v);
+                  if (p === null) {
+                    toast(`${t('Bad port')} ${v}`, 'error');
+                    return Promise.resolve(false);
+                  }
+                  return call('PUT', `${flowPath(e, n)}/${k}`, { port: p });
+                }
+                if (v.trim() && !mcastOk(v)) {
+                  toast(`${t('Bad address')} ${v}`, 'error');
+                  return Promise.resolve(false);
+                }
+                return call('PUT', `${flowPath(e, n)}/${k}`, { [field]: v.trim() });
+              }}
+              onConvention={async (f) => {
+                const n = f ? handCount(f) : e.flows.reduce((s, x) => s + handCount(x), 0);
+                const ok = await confirmDialog({
+                  title: f ? t('Flow {n} back to the convention?', { n: f.name ? `${f.n} · ${f.name}` : f.n }) : t('Back to the convention?'),
+                  message: tn(n, '{n} essence set by hand', '{n} essences set by hand'),
+                  confirm: t('Convention'),
+                });
+                if (ok) await call('POST', `/api/multicast/emitters/${encodeURIComponent(e.device)}/convention`, f ? { n: f.n } : {});
+              }}
               onDelete={async (f) => {
                 const ok = await confirmDialog({
                   title: t('Delete flow {n}?', { n: f.name ? `${f.n} · ${f.name}` : f.n }),
@@ -143,7 +164,6 @@ export function Multicast({ me }: { me: Me }) {
       {flow && e && data && (
         <FlowDialog
           e={e}
-          conv={data.convention}
           onClose={() => setFlow(false)}
           onDone={() => {
             setFlow(false);
@@ -176,19 +196,16 @@ export function Multicast({ me }: { me: Me }) {
   );
 }
 
-/** L'en-tête d'un plan : N°, Nom, puis un groupe par essence (son port, A et B) ; l'ANC a son
- * interrupteur (`toggle`). */
-function PlanHead({ keys, conv, toggle, menu }: { keys: readonly EssKey[]; conv: Convention; toggle?: boolean; menu?: boolean }) {
-  const sw = (k: EssKey) => toggle && k === 'anc';
+/** L'en-tête d'un plan : N°, Nom, puis un groupe par essence (A et B). */
+function PlanHead({ keys, menu }: { keys: readonly EssKey[]; menu?: boolean }) {
   return (
     <thead>
       <tr>
         <th rowSpan={2}>{t('Flow')}</th>
         <th rowSpan={2}>{t('Name')}</th>
         {keys.map((k) => (
-          <th key={k} colSpan={sw(k) ? 3 : 2} className="nw-ess nw-l">
+          <th key={k} colSpan={2} className="nw-ess nw-l">
             {t(ESS_LABEL[k])}
-            <small className="nw-mono">{portOf(conv, DEF[k])}</small>
           </th>
         ))}
         {menu && <th rowSpan={2} className="nw-act" />}
@@ -196,8 +213,7 @@ function PlanHead({ keys, conv, toggle, menu }: { keys: readonly EssKey[]; conv:
       <tr>
         {keys.map((k) => (
           <Fragment key={k}>
-            {sw(k) && <th className="nw-l nw-sw" />}
-            <th className={sw(k) ? '' : 'nw-l'}>
+            <th className="nw-l">
               <span className="nw-ab">
                 <NetDot net="a" />A
               </span>
@@ -226,27 +242,65 @@ const essTip = (r: Ess) =>
     .filter(Boolean)
     .join('\n');
 
-/** Les adresses A et B d'une essence ; une norme autre que celle par défaut en petit. */
-function Pair({ k, r, left = true }: { k: EssKey; r: Ess | null; left?: boolean }) {
+/** Les adresses A et B d'une essence, chacune avec son port (`239.21.23.1:20000`) ; une norme
+ * autre que celle par défaut en petit. Avec `onSave`, l'adresse et le port se saisissent en
+ * place (vide : selon la convention). */
+function Pair({ k, r, onSave }: { k: EssKey; r: Ess | null; onSave?: (field: HandField, v: string) => Promise<boolean> }) {
+  // En saisie : l'adresse A, B, ou le port (dans la case A ou B).
+  const [edit, setEdit] = useState<'a' | 'b' | 'port-a' | 'port-b' | null>(null);
+  // Une saisie enregistrée, montrée tout de suite (en attendant la prochaine lecture du plan).
+  const [pend, setPend] = useState<Partial<Record<HandField, string>>>({});
+  useEffect(() => setPend({}), [r]);
   if (!r)
     return (
       <>
-        <td className={left ? 'nw-l' : ''} />
+        <td className="nw-l" />
         <td />
       </>
     );
   const tip = essTip(r);
+  const hand = handOf(r);
+  const val = (f: HandField) => pend[f] ?? (f === 'port' ? String(r.port) : (r[f] ?? ''));
+  const save = (f: HandField, v: string | null) => {
+    setEdit(null);
+    if (v === null || !onSave || v === val(f)) return;
+    setPend((p) => ({ ...p, [f]: v }));
+    void onSave(f, v).then((ok) => {
+      if (!ok) setPend((p) => ({ ...p, [f]: undefined }));
+    });
+  };
+  const open = (f: NonNullable<typeof edit>) => (onSave ? () => setEdit(f) : undefined);
+  const cell = (side: 'a' | 'b') => {
+    const ip = val(side);
+    return (
+      <td className={`${side === 'a' ? 'nw-l ' : ''}nw-mono nw-addr`} title={edit ? undefined : tip}>
+        {edit === side ? (
+          <NameInput className="nw-inl nw-ipin" value={ip} placeholder="—" onDone={(v) => save(side, v)} />
+        ) : (
+          <span className={onSave ? 'nw-ed' : undefined} onClick={open(side)}>
+            {ip || '—'}
+          </span>
+        )}
+        {ip &&
+          (edit === `port-${side}` ? (
+            <>
+              :<NameInput className="nw-inl nw-portin" value={val('port')} placeholder="—" onDone={(v) => save('port', v)} />
+            </>
+          ) : (
+            <span className={`nw-port ${onSave ? 'nw-ed' : ''}`} onClick={open(`port-${side}`)}>
+              :{val('port')}
+            </span>
+          ))}
+        {side === 'a' && r.part !== DEF[k] && <small className="nw-pn">{r.part}</small>}
+        {(hand.includes(side) || hand.includes('port')) && <Pencil size={11} className="nw-manual" aria-label={t('Set by hand')} />}
+        {side === 'b' && r.seen && <Dot tone="ok" />}
+      </td>
+    );
+  };
   return (
     <>
-      <td className={`${left ? 'nw-l ' : ''}nw-mono`} title={tip}>
-        {r.a}
-        {r.part !== DEF[k] && <small className="nw-pn">{r.part}</small>}
-        {r.manual && <Pencil size={11} className="nw-manual" aria-label={t('Set by hand')} />}
-      </td>
-      <td className="nw-mono" title={tip}>
-        {r.b}
-        {r.seen && <Dot tone="ok" />}
-      </td>
+      {cell('a')}
+      {cell('b')}
     </>
   );
 }
@@ -260,7 +314,8 @@ function Plan({
   onFlow,
   onMenu,
   onName,
-  onAnc,
+  onAddr,
+  onConvention,
   onDelete,
 }: {
   e: Emitter;
@@ -272,7 +327,9 @@ function Plan({
   onFlow: () => void;
   onMenu: (ev: MouseEvent) => void;
   onName: (n: number, name: string) => Promise<void>;
-  onAnc: (n: number, on: boolean) => void;
+  onAddr: (n: number, k: EssKey, field: HandField, v: string) => Promise<boolean>;
+  /** Remettre selon la convention un flux, ou tous (null). */
+  onConvention: (f: Flow | null) => void;
   onDelete: (f: Flow) => void;
 }) {
   const keys = KEYS[tab];
@@ -290,10 +347,11 @@ function Plan({
   const extras = e.extras.filter((x): x is Ess => !!x);
   const rowMenu = (f: Flow): MenuItem[] => [
     { label: t('Rename'), onClick: () => setEdit(f.n) },
-    { label: f.anc ? t('Without ANC') : t('With ANC'), onClick: () => onAnc(f.n, !f.anc) },
+    ...(handCount(f) ? [{ label: t('To the convention'), onClick: () => onConvention(f) }] : []),
     { label: t('Delete'), danger: true, onClick: () => onDelete(f) },
   ];
-  const cols = 2 + keys.length * 2 + (keys.includes('anc') ? 1 : 0) + (manage ? 1 : 0);
+  const hands = manage && e.flows.some((f) => handCount(f) > 0);
+  const cols = 2 + keys.length * 2 + (manage ? 1 : 0);
   return (
     <>
       <div className="nw-swh nw-under">
@@ -305,6 +363,12 @@ function Plan({
         <button type="button" className="st-btn small" onClick={() => download('/api/multicast/plan.csv')}>
           {t('Export CSV')}
         </button>
+        {hands && (
+          <button type="button" className="st-btn small" onClick={() => onConvention(null)}>
+            <RotateCcw size={13} />
+            {t('Convention')}
+          </button>
+        )}
         {manage && (
           <>
             <button type="button" className="st-btn small primary" onClick={onFlow}>
@@ -337,9 +401,9 @@ function Plan({
           Core ↗
         </a>
       </div>
-      <div className="nw-card">
+      <div className="nw-card nw-wide">
         <table className="nw-plan">
-          <PlanHead keys={keys} conv={data.convention} toggle menu={manage} />
+          <PlanHead keys={keys} menu={manage} />
           <tbody>
             {e.flows.map((f) => (
               <tr key={f.n} onContextMenu={manage ? (ev) => openContextMenu(ev, rowMenu(f)) : undefined}>
@@ -363,14 +427,7 @@ function Plan({
                   )}
                 </td>
                 {keys.map((k) => (
-                  <Fragment key={k}>
-                    {k === 'anc' && (
-                      <td className="nw-l nw-sw" onClick={(ev) => ev.stopPropagation()}>
-                        <Switch checked={!!f.anc} disabled={!manage} title="ANC" onChange={(on) => onAnc(f.n, on)} />
-                      </td>
-                    )}
-                    <Pair k={k} r={essOf(f, k)} left={k !== 'anc'} />
-                  </Fragment>
+                  <Pair key={k} k={k} r={essOf(f, k)} onSave={manage ? (field, v) => onAddr(f.n, k, field, v) : undefined} />
                 ))}
                 {manage && (
                   <td className="nw-act">
@@ -421,7 +478,6 @@ function Plan({
                     <NetDot net="b" />B
                   </span>
                 </th>
-                <th>Port</th>
               </tr>
             </thead>
             <tbody>
@@ -430,12 +486,13 @@ function Plan({
                   <td className="nw-mono nw-t2">2110-{x.part}</td>
                   <td className="nw-l nw-mono" title={essTip(x)}>
                     {x.a}
+                    <span className="nw-port">:{x.port}</span>
                   </td>
                   <td className="nw-mono" title={essTip(x)}>
                     {x.b}
+                    <span className="nw-port">:{x.port}</span>
                     {x.seen && <Dot tone="ok" />}
                   </td>
-                  <td className="nw-mono">{x.port}</td>
                 </tr>
               ))}
             </tbody>
@@ -448,14 +505,13 @@ function Plan({
 
 /** Ajouter des flux à l'émetteur : chacun une vidéo, deux audios et l'ANC s'il est coché, aux
  * premiers numéros libres ; l'aperçu de leurs adresses. */
-function FlowDialog({ e, conv, onClose, onDone }: { e: Emitter; conv: Convention; onClose: () => void; onDone: () => void }) {
+function FlowDialog({ e, onClose, onDone }: { e: Emitter; onClose: () => void; onDone: () => void }) {
   const [video, setVideo] = useState('20');
   const [audio, setAudio] = useState('30');
-  const [anc, setAnc] = useState(true);
   const [count, setCount] = useState('1');
   const [name, setName] = useState('');
   const n = Math.max(1, Math.min(500, Number(count) || 1));
-  const q = `device=${encodeURIComponent(e.device)}&count=${n}&video=${video}&audio=${audio}&anc=${anc}`;
+  const q = `device=${encodeURIComponent(e.device)}&count=${n}&video=${video}&audio=${audio}`;
   const [p] = usePoll<Preview>(`/api/multicast/preview?${q}`, 60_000);
   const [busy, setBusy] = useState(false);
   const blocked = !p || !!p.error || p.clash.length > 0;
@@ -463,7 +519,7 @@ function FlowDialog({ e, conv, onClose, onDone }: { e: Emitter; conv: Convention
     if (blocked || busy) return;
     setBusy(true);
     try {
-      await api('POST', '/api/multicast/flows', { device: e.device, count: n, video: Number(video), audio: Number(audio), anc, name });
+      await api('POST', '/api/multicast/flows', { device: e.device, count: n, video: Number(video), audio: Number(audio), name });
       onDone();
     } catch (err) {
       toast(friendly(err), 'error');
@@ -474,7 +530,7 @@ function FlowDialog({ e, conv, onClose, onDone }: { e: Emitter; conv: Convention
   if (p?.error) msgs.push(['bad', t('ID {id} out of 1-254', { id: p.error.id })]);
   else if (p && p.clash.length) msgs.push(['bad', t('ID {id} already taken', { id: p.clash.join(', ') })]);
   if (p && !p.error && p.reserve) msgs.push(['warn', t('Reserves IDs {a}–{b}', { a: p.reserve[0], b: p.reserve[1] })]);
-  const keys = ESS_KEYS.filter((k) => k !== 'anc' || anc);
+  const keys = ESS_KEYS;
   const norm = (k: number) => NORMS[k].map((x) => ({ value: String(x), label: `2110-${x} · ${t(PART_NAME[x] ?? '')}` }));
   return (
     <Modal
@@ -516,18 +572,11 @@ function FlowDialog({ e, conv, onClose, onDone }: { e: Emitter; conv: Convention
           <b>{t('Audio')} 1 + 2</b>
           <Dropdown value={audio} options={norm(3)} onChange={setAudio} />
         </div>
-        <div className={`nw-chip ${anc ? '' : 'off'}`} onClick={() => setAnc(!anc)}>
-          <b>ANC</b>
-          <span className="nw-chip-sw" onClick={(ev) => ev.stopPropagation()}>
-            <Switch checked={anc} onChange={setAnc} />
-            <span className="nw-muted nw-mono">2110-40</span>
-          </span>
-        </div>
       </div>
       {p && p.flows.length > 0 && (
         <div className="nw-prev">
           <table className="nw-plan">
-            <PlanHead keys={keys} conv={conv} />
+            <PlanHead keys={keys} />
             <tbody>
               {p.flows.map((f, k) => (
                 <tr key={f.n}>
@@ -614,8 +663,8 @@ function EmitterEdit({ e, onClose, onDone }: { e: Emitter; onClose: () => void; 
   );
 }
 
-/** Le nom d'une ligne, saisi en place : Entrée enregistre, Échap annule. */
-function NameInput({ value, placeholder, onDone }: { value: string; placeholder: string; onDone: (v: string | null) => void }) {
+/** Un texte saisi en place (un nom, une adresse, un port) : Entrée enregistre, Échap annule. */
+function NameInput({ value, placeholder, className = 'nw-inl', onDone }: { value: string; placeholder: string; className?: string; onDone: (v: string | null) => void }) {
   const [v, setV] = useState(value);
   const done = useRef(false);
   const end = (x: string | null) => {
@@ -625,7 +674,7 @@ function NameInput({ value, placeholder, onDone }: { value: string; placeholder:
   };
   return (
     <input
-      className="nw-inl"
+      className={className}
       value={v}
       placeholder={placeholder}
       autoFocus

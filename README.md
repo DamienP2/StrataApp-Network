@@ -66,14 +66,23 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   le réseau multicast A ou B (placement, écarts multicast) ; le rouge et le bleu sont réservés au
   multicast 239.x.
 - **Multicast** : le plan ST 2110 par émetteur, par flux comme dans le Core : chaque flux a une
-  vidéo (2110-20 ou -22), Audio 1 et Audio 2 (2110-30 ou -31) et l'ANC (2110-40) activable. Une
-  ligne par flux : Flux, Nom, puis chaque essence (son port en tête) en A et B ; une norme autre que
-  celle par défaut en petit après l'adresse A ; norme, port et « Utilisé par » (les flux du Core,
-  `/api/hardware/shared`) en infobulle, un point quand l'essence est vue. Les onglets Vidéo /
-  Audio / ANC ne gardent que leurs colonnes. Un flux se nomme en place (clic, Entrée ; Échap
-  annule ; vide : sans nom) ; son menu le renomme, active ou coupe son ANC, le supprime (son
-  numéro est repris par le prochain flux ajouté). « + Flux » : un nombre, un nom (« Nom 1 »,
-  « Nom 2 »… pour plusieurs), la norme vidéo et audio, l'ANC, avec aperçu des adresses. Les
+  vidéo (2110-20 ou -22), Audio 1 et Audio 2 (2110-30 ou -31) et l'ANC (2110-40), toujours là
+  (migration 0.5.2 : l'ANC de chaque flux qui a une vidéo, sauf si une donnée 2110-41 ou -43 tient
+  son F). Une ligne par flux : Flux, Nom, puis chaque essence en A et B, l'adresse avec son port
+  (`239.21.23.1:20000`) ; une norme autre que celle par défaut en petit après l'adresse A ; norme,
+  port et « Utilisé par » (les flux du Core, `/api/hardware/shared`) en infobulle, un point quand
+  l'essence est vue. Les onglets Vidéo / Audio / ANC ne gardent que leurs colonnes. Un flux se
+  nomme en place (clic, Entrée ; Échap annule ; vide : sans nom) ; l'adresse A, B et le port aussi,
+  chacun à part (vide : selon la convention ; crayon gris : saisi à la main). Le serveur refuse
+  une adresse hors de 224.0.0.0/4 ou dans 224.0.0.0/24, un port hors de 1 à 65535, A = B, une
+  adresse déjà à une autre essence (de Network ou du Core) ; une adresse saisie passe avant la
+  convention partout (contrôles, doublons, écarts vus sur les switchs, CSV) et ne bouge pas quand
+  l'ID ou la convention change. « Convention » (s'il y a des saisies ; un flux par son menu) remet
+  adresses et ports selon la convention, après confirmation ; refusé si une adresse de la
+  convention est prise. Le menu d'un flux le renomme, le supprime (son numéro est repris par le
+  prochain flux ajouté). « + Flux » : un nombre, un nom (« Nom 1 », « Nom 2 »… pour plusieurs), la
+  norme vidéo et audio, avec aperçu des adresses. Un ajout ou un nouvel ID qui prendrait une
+  adresse déjà au plan est refusé. Les
   données 2110-41 et -43 restent hors des flux (un tableau « Données »). Les contrôles, l'export
   CSV (une ligne par essence) et les écarts (groupes vus sur les switchs hors convention ou hors
   plan, avec l'adresse proposée ; « Corriger » met l'essence dans son flux) suivent le plan.
@@ -82,7 +91,8 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   l'équipement reste). Le motif de la convention est montré, en lecture seule, avec un lien
   « Core ↗ » vers sa page (`/reglages/flux/st2110/convention`). L'émetteur du Core (l'équipement du
   serveur, l'ID `core`) montre les flux envoyés du Core tels que le Core les envoie, en lecture
-  seule (ni « + Flux », ni menu, ANC grisée ; une adresse saisie à la main porte un crayon gris).
+  seule (ni « + Flux », ni menu, ni saisie ; une adresse saisie à la main dans le Core porte un
+  crayon gris et compte dans le plan).
 - **Migration 0.5.0** : au premier démarrage, le plan d'avant (des suites par norme) devient des
   flux sans qu'aucune adresse ne change : la vidéo n° n au flux n, l'audio n° n au flux ⌈n/2⌉
   (Audio 1 si n est impair), l'ANC n° n au flux n, 2110-41 et -43 hors flux ; le nom de la ligne n

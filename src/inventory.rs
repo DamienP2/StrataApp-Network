@@ -224,6 +224,19 @@ impl Device {
         !self.mcast.is_empty() || !self.extras.is_empty()
     }
 
+    /// L'ANC toujours là (0.5.2) : chaque flux qui a une vidéo a son ANC, sauf si une donnée
+    /// hors flux (2110-41, -43) tient son F. Vrai si un flux a changé.
+    pub fn anc_always(&mut self) -> bool {
+        let mut changed = false;
+        for f in &mut self.mcast {
+            if !f.anc && f.video.is_some() && !self.extras.iter().any(|x| x.n == f.n) {
+                f.anc = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Le plan d'avant 0.5.0 (suites par partie) repris en flux, les adresses inchangées. Vrai
     /// s'il y en avait un.
     pub fn migrate_plan(&mut self) -> bool {
@@ -392,6 +405,13 @@ impl Inventory {
             }
         }
         let plans = inv.devices.iter_mut().map(Device::migrate_plan).filter(|m| *m).count();
+        let anc = inv.devices.iter_mut().map(Device::anc_always).filter(|m| *m).count();
+        if anc > 0 && plans == 0 {
+            match inv.save(dir) {
+                Ok(()) => tracing::info!("devices.json: ANC on in {anc} plan(s)"),
+                Err(e) => tracing::error!("ERROR cannot save devices.json: {e}"),
+            }
+        }
         if plans > 0 {
             let old = dir.join(OLD_PLAN_FILE);
             if !old.exists() {
@@ -1516,5 +1536,28 @@ pub mod tests {
         assert_eq!(inv.devices[0].ports, [p]);
         let back: Inventory = serde_json::from_str(&serde_json::to_string(&inv).unwrap()).unwrap();
         assert_eq!(back.devices[0].ports, inv.devices[0].ports);
+    }
+
+    #[test]
+    fn anc_is_always_on() {
+        use crate::multicast::{Extra, Flow};
+        let mut d = Device {
+            mcast: vec![
+                Flow::full(1, "", 20, 30, false),
+                Flow::full(2, "", 20, 30, false),
+                Flow {
+                    n: 3,
+                    audio: [Some(30), Some(30)],
+                    ..Flow::default()
+                },
+            ],
+            // Le F 2 des données est à une 2110-41 : le flux 2 reste sans ANC.
+            extras: vec![Extra { part: 41, n: 2 }],
+            ..Device::default()
+        };
+        assert!(d.anc_always());
+        let anc: Vec<bool> = d.mcast.iter().map(|f| f.anc).collect();
+        assert_eq!(anc, [true, false, false]);
+        assert!(!d.anc_always());
     }
 }

@@ -200,8 +200,13 @@ export const fr: Record<string, string> = {
   // Multicast par flux
   Delete: 'Supprimer',
   Rename: 'Renommer',
-  'With ANC': 'Avec ANC',
-  'Without ANC': 'Sans ANC',
+  Convention: 'Convention',
+  'To the convention': 'Selon la convention',
+  'Back to the convention?': 'Remettre selon la convention ?',
+  'Flow {n} back to the convention?': 'Remettre le flux {n} selon la convention ?',
+  '{n} essence set by hand': '{n} essence saisie à la main',
+  '{n} essences set by hand': '{n} essences saisies à la main',
+  'Bad port': 'Port invalide',
   'Set by hand': 'Saisie à la main',
   'Delete flow {n}?': 'Supprimer le flux {n} ?',
   'Audio 1': 'Audio 1',
@@ -235,4 +240,6 @@ export const fr: Record<string, string> = {
   'not NX-OS': 'Ce n’est pas un switch NX-OS',
   'no answer to show version': 'Pas de réponse à show version',
   'output too long': 'Réponse trop longue',
+  '{a} on both A and B': '{a} en A et en B',
+  '{ip} already used by {who}': '{ip} déjà pris par {who}',
 };

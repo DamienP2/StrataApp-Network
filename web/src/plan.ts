@@ -27,3 +27,27 @@ export const portOf = (c: Pick<Convention, 'ports'>, part: number) => c.ports[pa
 
 /** Le motif lisible de la convention : « 239.{E}{R}.{ID}.{F} ». */
 export const pattern = (c: Pick<Convention, 'prefix'>) => `${c.prefix}.{E}{R}.{ID}.{F}`;
+
+/** Ce qui peut être saisi à la main dans une essence : l'adresse A, B, le port. */
+export type HandField = 'a' | 'b' | 'port';
+
+/** Ce qui est saisi à la main (une adresse du Core saisie à la main : A et B). */
+export const handOf = (r: { hand?: HandField[]; manual?: boolean }): HandField[] => r.hand ?? (r.manual ? ['a', 'b'] : []);
+
+/** Une adresse de groupe multicast (224.0.0.0/4, hors du bloc local 224.0.0.0/24). */
+export function mcastOk(v: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v.trim());
+  if (!m) return false;
+  const o = m.slice(1).map(Number);
+  if (o.some((x) => x > 255)) return false;
+  return o[0] >= 224 && o[0] <= 239 && !(o[0] === 224 && o[1] === 0 && o[2] === 0);
+}
+
+/** Un port UDP saisi (vide : celui de la convention, 0). null : invalide. */
+export function portIn(v: string): number | null {
+  const s = v.trim();
+  if (!s) return 0;
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return n >= 1 && n <= 65535 ? n : null;
+}

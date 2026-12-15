@@ -42,7 +42,7 @@ pub fn emitters(inv: &Inventory, core: Option<&Emitter>) -> Vec<Emitter> {
 }
 
 /// L'émetteur du Core : l'équipement `key` du serveur, l'ID du Core, ses flux envoyés (une ANC
-/// coupée n'en est pas).
+/// coupée n'en est pas ; une adresse saisie à la main dans le Core l'est ici aussi).
 pub fn core_emitter(key: &str, name: &str, cc: &CoreConv) -> Emitter {
     let flows = cc
         .senders
@@ -54,12 +54,30 @@ pub fn core_emitter(key: &str, name: &str, cc: &CoreConv) -> Emitter {
                     .iter()
                     .find(|x| x.slot == slot && (x.a.is_some() || x.b.is_some()))
             };
+            let manual = [
+                ("video", Slot::Video),
+                ("audio1", Slot::Audio1),
+                ("audio2", Slot::Audio2),
+                ("anc", Slot::Anc),
+            ]
+            .into_iter()
+            .filter_map(|(name, slot)| {
+                let x = part(name).filter(|x| x.manual)?;
+                let m = multicast::Manual {
+                    a: x.a.map(|a| a.0),
+                    b: x.b.map(|b| b.0),
+                    port: x.a.or(x.b).map(|a| a.1).filter(|p| *p > 0),
+                };
+                Some((slot, m))
+            })
+            .collect();
             multicast::Flow {
                 n: s.n,
                 name: s.name.clone(),
                 video: part("video").map(|x| x.part),
                 audio: [part("audio1").map(|x| x.part), part("audio2").map(|x| x.part)],
                 anc: part("anc").is_some_and(|x| x.used),
+                manual,
             }
         })
         .collect();
@@ -124,7 +142,8 @@ pub fn usage(flows: &[CoreFlow]) -> HashMap<Ipv4Addr, Vec<String>> {
 }
 
 /// Une essence pour l'interface : sa norme, ses adresses A et B, son port, qui l'utilise, si
-/// elle est vue (null : hors de la plage des ID).
+/// elle est vue, ce qui est saisi à la main (`hand` : a, b, port ; null : hors de la plage des
+/// ID).
 fn ess_view(
     c: &Conv,
     e: &Emitter,
@@ -132,9 +151,15 @@ fn ess_view(
     used: &HashMap<Ipv4Addr, Vec<String>>,
     seen: &BTreeSet<Ipv4Addr>,
 ) -> Value {
-    let Ok(a) = c.address(e.id, x.part, x.f) else {
+    let Ok(a) = c.at(e.id, x) else {
         return Value::Null;
     };
+    let m = x.manual;
+    let hand: Vec<&str> = [("a", m.a.is_some()), ("b", m.b.is_some()), ("port", m.port.is_some())]
+        .into_iter()
+        .filter(|x| x.1)
+        .map(|x| x.0)
+        .collect();
     let mut used_by = used.get(&a.a).cloned().unwrap_or_default();
     for u in used.get(&a.b).into_iter().flatten() {
         if !used_by.contains(u) {
@@ -142,7 +167,7 @@ fn ess_view(
         }
     }
     json!({ "part": x.part, "f": x.f, "a": a.a, "b": a.b, "port": a.port, "usedBy": used_by,
-            "seen": seen.contains(&a.a) || seen.contains(&a.b) })
+            "seen": seen.contains(&a.a) || seen.contains(&a.b), "hand": hand })
 }
 
 /// Les flux d'un émetteur pour l'interface (chacun : vidéo, deux audios, ANC ; null : absent),
@@ -390,7 +415,7 @@ pub fn deviations(
         let mut free: Vec<(u32, bool)> = Vec::new();
         if let (Some(e), Some(p)) = (em, part) {
             for x in e.essences().into_iter().filter(|x| x.part == p) {
-                if let Ok(a) = c.address(e.id, p, x.f) {
+                if let Ok(a) = c.at(e.id, &x) {
                     if !all.contains(&a.a) && !all.contains(&a.b) {
                         free.push((x.f, true));
                     }
@@ -450,7 +475,7 @@ pub fn csv(c: &Conv, plan: &[Emitter], used: &HashMap<Ipv4Addr, Vec<String>>) ->
     );
     for e in plan {
         for x in e.essences() {
-            let Ok(a) = c.address(e.id, x.part, x.f) else {
+            let Ok(a) = c.at(e.id, &x) else {
                 continue;
             };
             let what = match x.slot {
@@ -677,9 +702,22 @@ mod tests {
             Flow {
                 n: 1,
                 name: "PGM".into(),
+                manual: [(
+                    Slot::Audio2,
+                    multicast::Manual {
+                        a: Some(ip("239.10.9.9")),
+                        b: Some(ip("239.11.9.9")),
+                        port: Some(5004)
+                    }
+                )]
+                .into_iter()
+                .collect(),
                 ..Flow::full(1, "", 20, 30, false)
             }
         );
+        // L'adresse saisie dans le Core est celle de son essence dans le plan.
+        let one = std::slice::from_ref(&core);
+        assert_eq!(multicast::find(&Conv::default(), one, ip("239.11.9.9")).unwrap().1.slot, Slot::Audio2);
         let plan = emitters(&inv, Some(&core));
         let ids: Vec<(&str, u32)> = plan.iter().map(|e| (e.key.as_str(), e.id)).collect();
         assert_eq!(ids, [("gfx", 2), ("srv", 5), ("cam1", 23), ("enc", 70)]);
