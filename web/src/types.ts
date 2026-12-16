@@ -151,6 +151,50 @@ export interface Port {
   groups: number;
   device: string;
   load: number;
+  duplex?: string;
+  /** Le module (`25Gbase-SR`…). */
+  media?: string;
+}
+
+/** La configuration d'un port (`show running-config interface`), ce qui y est écrit. */
+export interface PortCfg {
+  desc: string;
+  shutdown: boolean;
+  mode: string;
+  accessVlan: number | null;
+  nativeVlan: number | null;
+  allowed: string;
+  mtu: number | null;
+  speed: string;
+  duplex: string;
+  fec: string;
+  channel: number | null;
+  channelMode: string;
+  policies: string[];
+  ptp: boolean;
+  ptpOpts: string[];
+  ip: string[];
+  vrf: string;
+  pim: boolean;
+  stp: string[];
+  lldpOff: string[];
+}
+
+/** Un voisin LLDP. */
+export interface Neighbor {
+  local: string;
+  name: string;
+  port: string;
+  chassis: string;
+  mgmt: string | null;
+  desc: string;
+}
+
+export interface PortDetail {
+  history: [number, number, number][];
+  groups: string[];
+  config: PortCfg | null;
+  lldp: Neighbor | null;
 }
 
 export interface McastGroup {

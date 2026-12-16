@@ -290,6 +290,7 @@ pub struct Status {
     pub vlan: String,
     pub state: String,
     pub kind: String,
+    pub duplex: String,
 }
 
 /// `show interface status` : le VLAN et le module de chaque port.
@@ -301,6 +302,7 @@ pub fn status(v: &Value) -> Vec<Status> {
             vlan: s(r, &["vlan"]),
             state: s(r, &["state"]),
             kind: s(r, &["type"]),
+            duplex: s(r, &["duplex"]),
         })
         .collect()
 }
@@ -409,6 +411,103 @@ pub fn trunks(v: &Value) -> Vec<Trunk> {
         }
     }
     out
+}
+
+/// La configuration d'un port (`show running-config interface …`), ce qui y est écrit ; le reste
+/// est la valeur par défaut de NX-OS.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortCfg {
+    pub desc: String,
+    pub shutdown: bool,
+    /// access, trunk, routed (`no switchport`) ; vide : par défaut (accès).
+    pub mode: String,
+    pub access_vlan: Option<u32>,
+    pub native_vlan: Option<u32>,
+    /// Les VLAN permis sur un trunk (`add` réunis) ; vide : tous.
+    pub allowed: String,
+    pub mtu: Option<u32>,
+    pub speed: String,
+    pub duplex: String,
+    pub fec: String,
+    /// L'agrégat (`channel-group N mode M`).
+    pub channel: Option<u32>,
+    pub channel_mode: String,
+    /// Les politiques : « qos input NOM »…
+    pub policies: Vec<String>,
+    pub ptp: bool,
+    /// Les réglages PTP du port (`ptp announce interval 0`…).
+    pub ptp_opts: Vec<String>,
+    pub ip: Vec<String>,
+    pub vrf: String,
+    pub pim: bool,
+    /// Les réglages spanning-tree (`port type edge`…).
+    pub stp: Vec<String>,
+    /// LLDP coupé dans un sens : transmit, receive.
+    pub lldp_off: Vec<String>,
+}
+
+/// Lit le bloc `interface …` d'une configuration.
+pub fn port_cfg(text: &str) -> PortCfg {
+    let mut c = PortCfg::default();
+    let mut inside = false;
+    for line in text.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            inside = line.trim_start().starts_with("interface ");
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let l = line.trim();
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let rest = |k: usize| w.get(k..).map(|x| x.join(" ")).unwrap_or_default();
+        let num = |k: usize| w.get(k).and_then(|x| x.parse::<u32>().ok());
+        match w.as_slice() {
+            ["description", ..] => c.desc = l["description".len()..].trim().to_string(),
+            ["shutdown"] => c.shutdown = true,
+            ["no", "shutdown"] => c.shutdown = false,
+            ["no", "switchport"] => c.mode = "routed".into(),
+            ["switchport", "mode", m, ..] => c.mode = m.to_string(),
+            ["switchport", "access", "vlan", ..] => c.access_vlan = num(3),
+            ["switchport", "trunk", "native", "vlan", ..] => c.native_vlan = num(4),
+            ["switchport", "trunk", "allowed", "vlan", "add", ..] => {
+                if !c.allowed.is_empty() {
+                    c.allowed.push(',');
+                }
+                c.allowed.push_str(&rest(5));
+            }
+            ["switchport", "trunk", "allowed", "vlan", ..] => c.allowed = rest(4),
+            ["mtu", ..] => c.mtu = num(1),
+            ["speed", x, ..] => c.speed = x.to_string(),
+            ["duplex", x, ..] => c.duplex = x.to_string(),
+            ["fec", x, ..] => c.fec = x.to_string(),
+            ["channel-group", ..] => {
+                c.channel = num(1);
+                if w.get(2) == Some(&"mode") {
+                    c.channel_mode = rest(3);
+                }
+            }
+            ["service-policy", ..] => {
+                // service-policy [type qos|queuing] input|output NOM
+                let t = if w.get(1) == Some(&"type") { w.get(2).copied() } else { None };
+                let k = if t.is_some() { 3 } else { 1 };
+                c.policies.push([t.unwrap_or("qos"), &rest(k)].join(" "));
+            }
+            ["ptp"] => c.ptp = true,
+            ["ptp", ..] => {
+                c.ptp = true;
+                c.ptp_opts.push(rest(1));
+            }
+            ["ip", "address", ..] | ["ipv6", "address", ..] => c.ip.push(rest(2)),
+            ["vrf", "member", ..] => c.vrf = rest(2),
+            ["ip", "pim", "sparse-mode"] => c.pim = true,
+            ["spanning-tree", ..] => c.stp.push(rest(1)),
+            ["no", "lldp", x] => c.lldp_off.push(x.to_string()),
+            _ => {}
+        }
+    }
+    c
 }
 
 /// Une configuration lue sans ses secrets : le mot après `password`, `secret`, `key`,
@@ -847,6 +946,44 @@ mod tests {
         assert!(in_list("1,110-120", 115) && in_list("all", 7) && !in_list("none", 1) && !in_list("1,110", 11));
         assert_eq!(if_list("Ethernet1/1-3, port-channel10"), ["Eth1/1", "Eth1/2", "Eth1/3", "Po10"]);
         assert!(vlans(&Value::Null).is_empty() && trunks(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn a_port_config() {
+        let text = [
+            "!Command: show running-config interface Ethernet1/49",
+            "!Time: x",
+            "",
+            "version 10.4(3)",
+            "",
+            "interface Ethernet1/49",
+            "  description SPINE-A Eth1/1",
+            "  switchport mode trunk",
+            "  switchport trunk native vlan 5",
+            "  switchport trunk allowed vlan 1,110",
+            "  switchport trunk allowed vlan add 130-131",
+            "  mtu 9216",
+            "  speed 100000",
+            "  channel-group 10 mode active",
+            "  service-policy type qos input ST2110-IN",
+            "  service-policy output OUT",
+            "  ptp",
+            "  ptp announce interval 0",
+            "  spanning-tree port type network",
+            "  no lldp transmit",
+            "  shutdown",
+        ]
+        .join("\n");
+        let c = port_cfg(&text);
+        assert_eq!(c.desc, "SPINE-A Eth1/1");
+        assert_eq!((c.mode.as_str(), c.native_vlan, c.allowed.as_str()), ("trunk", Some(5), "1,110,130-131"));
+        assert_eq!((c.mtu, c.speed.as_str(), c.channel, c.channel_mode.as_str()), (Some(9216), "100000", Some(10), "active"));
+        assert_eq!(c.policies, ["qos input ST2110-IN", "qos output OUT"]);
+        assert!(c.ptp && c.shutdown);
+        assert_eq!((c.ptp_opts.as_slice(), c.stp.as_slice(), c.lldp_off.as_slice()), (&["announce interval 0".to_string()][..], &["port type network".to_string()][..], &["transmit".to_string()][..]));
+        let r = port_cfg("interface Ethernet1/2\n  no switchport\n  ip address 10.1.1.1/30\n  ip pim sparse-mode\n  vrf member media\n");
+        assert_eq!((r.mode.as_str(), r.ip.as_slice(), r.pim, r.vrf.as_str()), ("routed", &["10.1.1.1/30".to_string()][..], true, "media"));
+        assert_eq!(port_cfg(""), PortCfg::default());
     }
 
     #[test]

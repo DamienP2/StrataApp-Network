@@ -1,6 +1,6 @@
 // La page Switchs : les Cisco Nexus relevés en SSH, leur façade, leurs ports, leurs groupes
 // multicast, leurs VLAN, leur PTP et leur journal ; leur configuration en lecture seule.
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FileText, Search } from 'lucide-react';
 import { Empty, Field, Modal, Segmented, confirmDialog, t, toast } from '@strata/ui';
 import { api } from './api';
@@ -8,7 +8,7 @@ import { friendly } from './errors';
 import { usePoll } from './poll';
 import { ESS_LABEL } from './plan';
 import { SECTIONS, configSections, filterBlocks, portRanges } from './swconfig';
-import type { McastGroup, Me, Port, Role, Side, SwEvent, SwitchFull, SwitchSum } from './types';
+import type { McastGroup, Me, Port, PortCfg, PortDetail, Role, Side, SwEvent, SwitchFull, SwitchSum } from './types';
 import { BottomTabs, Dot, Kpi, SwitchIcon, clock, gbps, speedText, uptime } from './ui';
 
 type Tab = 'ports' | 'mc' | 'vlan' | 'ptp' | 'log';
@@ -381,7 +381,7 @@ function SwitchView({
 function Mark({ text, q }: { text: string; q: string }) {
   const s = q.trim().toLowerCase();
   if (!s) return <>{text}</>;
-  const parts: React.ReactNode[] = [];
+  const parts: ReactNode[] = [];
   const low = text.toLowerCase();
   let k = 0;
   for (let i = low.indexOf(s); i >= 0; i = low.indexOf(s, k)) {
@@ -471,9 +471,38 @@ function Spark({ points }: { points: [number, number, number][] }) {
   );
 }
 
+/** Une ligne de la fiche d'un port (rien si la valeur manque). */
+function Row({ k, v, mono }: { k: string; v: ReactNode; mono?: boolean }) {
+  if (v === null || v === undefined || v === '' || v === false) return null;
+  return (
+    <>
+      <dt>{k}</dt>
+      <dd className={mono ? 'nw-mono' : undefined}>{v}</dd>
+    </>
+  );
+}
+
+/** Une section de la fiche d'un port ; cachée par CSS quand elle n'a aucune ligne. */
+function Sec({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="nw-psec">
+      <h3>{title}</h3>
+      <dl className="nw-kv">{children}</dl>
+    </div>
+  );
+}
+
+/** Le mode d'un port : écrit dans sa configuration, sinon d'après `show interface status`. */
+export function portMode(p: Port, cfg?: PortCfg | null): 'access' | 'trunk' | 'routed' {
+  const m = cfg?.mode || (p.vlan === 'trunk' ? 'trunk' : p.vlan === 'routed' ? 'routed' : 'access');
+  return m === 'trunk' || m === 'routed' ? m : 'access';
+}
+
+const MODE: Record<string, string> = { access: 'Access', trunk: 'Trunk', routed: 'Routed' };
+
 function PortDialog({ sw, name, me, onClose, onChanged }: { sw: SwitchFull; name: string; me: Me; onClose: () => void; onChanged: () => void }) {
   const p = sw.ports.find((x) => x.name === name);
-  const [detail] = usePoll<{ history: [number, number, number][]; groups: string[] }>(`/api/switches/${sw.id}/port?name=${encodeURIComponent(name)}`, 10_000);
+  const [detail] = usePoll<PortDetail>(`/api/switches/${sw.id}/port?name=${encodeURIComponent(name)}`, 10_000);
   const [busy, setBusy] = useState(false);
   if (!p) return null;
   const toggle = async () => {
@@ -489,8 +518,25 @@ function PortDialog({ sw, name, me, onClose, onChanged }: { sw: SwitchFull; name
     setBusy(false);
   };
   const groups = detail?.groups ?? [];
+  const c = detail?.config ?? null;
+  const n = detail?.lldp ?? null;
+  const mode = portMode(p, c);
+  const vlanName = (id: number) => {
+    const v = sw.vlans?.find((x) => x.id === id);
+    return v?.name ? `${id} · ${v.name}` : String(id);
+  };
+  const access = c?.accessVlan ?? (/^\d+$/.test(p.vlan) ? Number(p.vlan) : null);
+  const tagged = (sw.vlans ?? []).filter((v) => v.tagged.includes(p.name)).map((v) => v.id);
+  const state = (
+    <span className="nw-tags">
+      <span className="nw-tag">{p.adminUp ? 'Admin up' : 'Admin down'}</span>
+      <span className="nw-tag">{p.up ? t('Link up') : t('Link down')}</span>
+    </span>
+  );
+  const join = (v?: string[]) => (v && v.length ? v.join(' · ') : null);
   return (
     <Modal
+      wide
       title={
         <span className="nw-mh">
           <span className="nw-mono">{`${sw.name} · ${p.name}`}</span>
@@ -519,18 +565,52 @@ function PortDialog({ sw, name, me, onClose, onChanged }: { sw: SwitchFull; name
         <Kpi label={t('Errors')} value={p.errors} unit="CRC" />
       </div>
       <Spark points={detail?.history ?? []} />
-      <dl className="nw-kv">
-        <dt>{t('Speed')}</dt>
-        <dd className="nw-mono">{`${speedText(p.speed)}${p.mtu ? ` · MTU ${p.mtu}` : ''}`}</dd>
-        <dt>VLAN</dt>
-        <dd className="nw-mono">{p.vlan || '—'}</dd>
-        <dt>PTP</dt>
-        <dd>{p.ptp ? <span className="nw-tag">{p.ptp.toUpperCase()}</span> : '—'}</dd>
-        <dt>{t('Groups')}</dt>
-        <dd className="nw-mono nw-t2 nw-wrap">{groups.length ? groups.slice(0, 8).join(' · ') + (groups.length > 8 ? ` · +${groups.length - 8}` : '') : '—'}</dd>
-        <dt>{t('Description')}</dt>
-        <dd className="nw-mono nw-t2">{p.desc || '—'}</dd>
-      </dl>
+      <div className="nw-pcfg">
+        <Sec title="Port">
+          <Row k={t('State')} v={state} />
+          <Row k={t('Description')} v={c?.desc || p.desc} mono />
+          <Row k={t('Speed')} v={[speedText(p.speed), c?.speed && c.speed !== 'auto' ? `(${c.speed})` : ''].filter(Boolean).join(' ')} mono />
+          <Row k="Duplex" v={c?.duplex || p.duplex} mono />
+          <Row k="MTU" v={c?.mtu ?? (p.mtu || null)} mono />
+          <Row k="Module" v={p.media} mono />
+          <Row k="FEC" v={c?.fec} mono />
+        </Sec>
+        <Sec title={t('Switching')}>
+          <Row k="Mode" v={<span className="nw-tag">{t(MODE[mode])}</span>} />
+          {mode === 'access' && <Row k="VLAN" v={access !== null ? vlanName(access) : null} mono />}
+          {mode === 'trunk' && <Row k={t('Native VLAN')} v={vlanName(c?.nativeVlan ?? 1)} mono />}
+          {mode === 'trunk' && <Row k={t('Allowed VLANs')} v={c?.allowed || (tagged.length ? tagged.map(vlanName).join(', ') : t('All'))} mono />}
+          <Row k={t('Port-channel')} v={c && c.channel !== null ? `Po${c.channel}${c.channelMode ? ` · ${c.channelMode}` : ''}` : null} mono />
+          <Row k="Spanning-tree" v={join(c?.stp)} mono />
+        </Sec>
+        {mode === 'routed' && (
+          <Sec title="IP">
+            <Row k={t('Addresses')} v={join(c?.ip)} mono />
+            <Row k="VRF" v={c?.vrf} mono />
+            <Row k="PIM" v={c?.pim ? 'sparse-mode' : null} mono />
+          </Sec>
+        )}
+        <Sec title="PTP">
+          <Row k={t('State')} v={p.ptp ? <span className="nw-tag">{p.ptp.toUpperCase()}</span> : c?.ptp ? <span className="nw-tag">{t('Enabled')}</span> : null} />
+          <Row k={t('Settings')} v={join(c?.ptpOpts)} mono />
+        </Sec>
+        <Sec title="QoS">
+          <Row k={t('Policies')} v={join(c?.policies)} mono />
+        </Sec>
+        <Sec title="LLDP">
+          <Row k={t('Neighbor')} v={n?.name} />
+          <Row k="Port" v={n?.port} mono />
+          <Row k="IP" v={n?.mgmt} mono />
+          <Row k={t('Disabled')} v={join(c?.lldpOff)} mono />
+        </Sec>
+        <Sec title="Multicast">
+          <Row k={t('Groups')} v={groups.length ? groups.slice(0, 12).join(' · ') + (groups.length > 12 ? ` · +${groups.length - 12}` : '') : null} mono />
+        </Sec>
+        <Sec title={t('Counters')}>
+          <Row k={t('Errors')} v={p.errors || null} mono />
+          <Row k={t('Last 5 min')} v={p.recent || null} mono />
+        </Sec>
+      </div>
     </Modal>
   );
 }

@@ -39,7 +39,9 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   IP, en ordre numérique) ; ordre et tri gardés dans le navigateur, par utilisateur, quel que soit
   le nombre de plages (l'ordre des plages par CIDR : une nouvelle à la fin, une disparue oubliée ;
   les filtres et la fenêtre d'un équipement le suivent ; ↺ remet tout par défaut).
-  Filtres : « Tous » puis une plage, avec son nombre d'IP libres. Sans tri choisi, le tableau suit
+  En haut, les filtres (Tous, 2110, Autres, Nouveaux, Sans IP fixe, DHCP, Conflits, Hors ligne,
+  Libres) avec leur nombre ; en bas, les onglets des plages : « Tous » puis une plage (CIDR,
+  interface, nombre d'équipements). Sans tri choisi, le tableau suit
   les IP, plage après plage (une plage choisie d'abord). Suppression d'un ou de plusieurs
   équipements (avec leurs flux du plan s'ils en ont) ; encore sur le réseau, ils reviennent au
   scan suivant comme nouveaux.
@@ -61,7 +63,12 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
 - **Switchs** : Cisco Nexus relevés en SSH toutes les 10 s (NX-OS, commandes `| json`) : version,
   interfaces et erreurs, groupes IGMP et routes multicast, PTP, voisins LLDP, table MAC,
   ressources, températures, VLAN (`show vlan brief`, `show interface trunk`). Façade des ports,
-  journal, coupure d'un port. Onglet « VLAN » : n°, nom, état (s'il n'est pas actif), ports non
+  journal, coupure d'un port. Un clic sur un port ouvre sa fiche, en lecture seule : état
+  (admin, lien), description, vitesse, duplex, MTU, module, FEC ; mode (accès, trunk, routé), VLAN
+  ou VLAN natif et permis, agrégat, spanning-tree ; adresses IP, VRF, PIM d'un port routé ; PTP
+  (état, réglages) ; politiques QoS ; voisin LLDP ; groupes multicast ; erreurs. La configuration
+  vient de `show running-config interface …` lue à l'ouverture, l'état de la dernière relève ; ce
+  qui manque n'est pas montré. Onglet « VLAN » : n°, nom, état (s'il n'est pas actif), ports non
   tagués (accès d'après `show interface status`, VLAN natif d'un trunk) et tagués (trunk, VLAN
   permis), en plages (`Eth1/1-48`). « Configuration » (droit `network.switches`) : la
   `show running-config` lue à l'ouverture, en lecture seule, rangée par sections (Général,

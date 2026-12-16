@@ -108,6 +108,9 @@ pub struct Port {
     pub mtu: u32,
     pub ptp: String,
     pub groups: u32,
+    pub duplex: String,
+    /// Le module (`25Gbase-SR`, `QSFP-100G-SR4`…).
+    pub media: String,
 }
 
 impl Port {
@@ -327,6 +330,8 @@ pub fn assemble(out: &HashMap<&str, Value>, prev: &SwState, now: u64) -> SwState
                 recent: 0,
                 desc: i.desc,
                 vlan: s.map(|s| s.vlan.clone()).unwrap_or_default(),
+                duplex: s.map(|s| s.duplex.clone()).unwrap_or_default(),
+                media: s.map(|s| s.kind.clone()).filter(|k| k != "--").unwrap_or_default(),
                 mtu: i.mtu,
                 ptp: ptp_ports.get(&i.name).cloned().unwrap_or_default(),
                 groups: groups.iter().filter(|g| g.ports.contains(&i.name)).count() as u32,
@@ -744,6 +749,31 @@ impl Switches {
             return Err(out.trim().to_string());
         }
         Ok(nxos::mask_secrets(&out))
+    }
+
+    /// La configuration d'un port (`show running-config interface ethernetX/Y`), lue.
+    pub async fn port_config(&self, id: &str, port: &str) -> Result<nxos::PortCfg, String> {
+        let def = self
+            .defs
+            .read()
+            .unwrap()
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .ok_or("no such switch")?;
+        if !port.starts_with("Eth") || !port[3..].chars().all(|c| c.is_ascii_digit() || c == '/') {
+            return Err("no such port".into());
+        }
+        let slot = self.link(&def).await?;
+        let l = slot.lock().await;
+        let link = l.as_ref().ok_or("no link")?;
+        let out = link
+            .run(&format!("show running-config interface ethernet{}", &port[3..]))
+            .await?;
+        if out.trim_start().starts_with('%') {
+            return Err(out.trim().to_string());
+        }
+        Ok(nxos::port_cfg(&out))
     }
 
     /// Essaie une fiche (sans l'enregistrer) : le modèle et la version, ou l'erreur.

@@ -21,7 +21,7 @@ body { background: var(--bg); }
 .nw-bar { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .nw-sp { flex: 1; }
 .nw-scroll { overflow: auto; min-height: 0; }
-.nw-seg { display: flex; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+.nw-seg { display: flex; min-width: 0; overflow-x: auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
 .nw-seg button { padding: 5px 11px; border-radius: 6px; color: var(--text-2); background: none; border: 0; display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; cursor: pointer; }
 .nw-seg button.on { background: var(--panel-3); color: var(--text); }
 .nw-seg small { color: var(--text-3); font-size: 11px; }
@@ -305,3 +305,12 @@ a.st-btn { text-decoration: none; }
 .nw-cfg-blk .sub { color: var(--text-2); white-space: pre-wrap; }
 .nw-cfg-text mark { background: var(--panel-3); color: var(--text); border-radius: 3px; }
 .nw-cfg-wait { padding: 16px 0; }
+
+/* Switchs : la fiche d'un port */
+.nw-pcfg { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.nw-psec { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--panel-2); }
+.nw-psec:not(:has(dt)) { display: none; }
+.nw-psec h3 { margin: 0 0 10px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+.nw-psec .nw-kv { margin: 0; grid-template-columns: 120px 1fr; }
+.nw-psec dd { overflow-wrap: anywhere; }
+.nw-tags { display: inline-flex; gap: 6px; flex-wrap: wrap; }

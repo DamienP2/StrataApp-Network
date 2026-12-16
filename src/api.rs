@@ -824,10 +824,19 @@ async fn port(
     Query(q): Query<PortQ>,
 ) -> ApiResult<Json<Value>> {
     see(&s, &me)?;
+    // La configuration du port, lue à la demande (null : le switch ne la donne pas).
+    let cfg = match s.sw.port_config(&id, &q.name).await {
+        Ok(c) => json!(c),
+        Err(e) => {
+            tracing::debug!("port config {id} {}: {e}", q.name);
+            Value::Null
+        }
+    };
     let states = s.sw.states.read().unwrap();
     let st = states
         .get(&id)
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such switch"))?;
+    let lldp = st.lldp.iter().find(|n| n.local == q.name);
     let hist: Vec<[u64; 3]> = st
         .hist
         .get(&q.name)
@@ -839,7 +848,7 @@ async fn port(
         .filter(|g| g.ports.contains(&q.name) || g.iif == q.name)
         .map(|g| g.group)
         .collect();
-    Ok(Json(json!({ "history": hist, "groups": groups })))
+    Ok(Json(json!({ "history": hist, "groups": groups, "config": cfg, "lldp": lldp })))
 }
 
 #[derive(Deserialize)]

@@ -506,6 +506,18 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
   }, [data, net, filter, unfolded, rcols, sort, validSort]);
   const rows = lines.flatMap((l) => (l.dev ? [l.dev] : []));
   const count = (f: Filter) => inNet.filter((d) => keep(d, f)).length;
+  // Les filtres, en haut ; les plages, en bas.
+  const filters: { value: Filter; label: string; count: number }[] = [
+    { value: '', label: t('All'), count: inNet.length },
+    { value: '2110', label: '2110', count: count('2110') },
+    { value: 'other', label: t('Others'), count: count('other') },
+    { value: 'new', label: t('New'), count: count('new') },
+    { value: 'nofix', label: t('No fixed IP'), count: count('nofix') },
+    ...(count('dhcp') > 0 || filter === 'dhcp' ? [{ value: 'dhcp' as Filter, label: 'DHCP', count: count('dhcp') }] : []),
+    { value: 'conf', label: t('Conflicts'), count: count('conf') },
+    { value: 'off', label: t('Offline'), count: count('off') },
+    { value: 'free', label: tc('free', 'Free'), count: freeTotal },
+  ];
   const scan = async () => {
     try {
       await api('POST', '/api/scan');
@@ -539,16 +551,10 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
     <section className="nw-page">
       <div className="nw-bar">
         <div className="nw-seg">
-          <button type="button" className={net === '' ? 'on' : ''} onClick={() => setNet('')}>
-            {t('All')}
-          </button>
-          {ordered.map((r) => (
-            <button key={r.cidr} type="button" className={net === r.cidr ? 'on' : ''} onClick={() => setNet(r.cidr)}>
-              {r.cidr}
-              {r.iface && <small className="nw-mono">{r.iface}</small>}
-              <small className="nw-mono nw-nfree" title={tc('free', 'Free')}>
-                {r.free}
-              </small>
+          {filters.map((f) => (
+            <button key={f.value} type="button" className={filter === f.value ? 'on' : ''} onClick={() => setFilter(f.value)}>
+              {f.label}
+              <small className="nw-mono">{f.count}</small>
             </button>
           ))}
         </div>
@@ -778,19 +784,21 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
           </div>
         </>
       </div>
-      <BottomTabs<Filter>
-        value={filter}
-        onChange={setFilter}
+      <BottomTabs<string>
+        value={net}
+        onChange={setNet}
         tabs={[
-          { value: '', label: t('All'), count: inNet.length },
-          { value: '2110', label: '2110', count: count('2110') },
-          { value: 'other', label: t('Others'), count: count('other') },
-          { value: 'new', label: t('New'), count: count('new') },
-          { value: 'nofix', label: t('No fixed IP'), count: count('nofix') },
-          ...(count('dhcp') > 0 || filter === 'dhcp' ? [{ value: 'dhcp' as Filter, label: 'DHCP', count: count('dhcp') }] : []),
-          { value: 'conf', label: t('Conflicts'), count: count('conf') },
-          { value: 'off', label: t('Offline'), count: count('off') },
-          { value: 'free', label: tc('free', 'Free'), count: freeTotal },
+          { value: '', label: t('All'), count: devices.length },
+          ...ordered.map((r) => ({
+            value: r.cidr,
+            label: (
+              <>
+                <span className="nw-mono">{r.cidr}</span>
+                {r.iface && <span className="nw-mono nw-muted">{r.iface}</span>}
+              </>
+            ),
+            count: devices.filter((d) => d.addrs.some((a) => a.range === r.cidr)).length,
+          })),
         ]}
       />
       {open && (

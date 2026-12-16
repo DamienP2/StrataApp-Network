@@ -1034,6 +1034,17 @@ impl World {
         if c == "show running-config" {
             return Ok(self.running_config(sw));
         }
+        if let Some(port) = c.strip_prefix("show running-config interface ethernet") {
+            let head = format!("interface Ethernet{port}");
+            let cfg = self.running_config(sw);
+            let mut lines = cfg.lines().skip_while(|l| *l != head);
+            let first = lines.next().ok_or_else(|| format!("% Invalid interface: {port}"))?;
+            let body: Vec<&str> = lines.take_while(|l| l.starts_with(' ')).collect();
+            return Ok(format!(
+                "!Command: show running-config interface Ethernet{port}\n!Time: Tue Dec 15 17:20:00 2026\n\nversion 10.4(3) Bios:version 05.47\n\n{first}\n{}\n",
+                body.join("\n")
+            ));
+        }
         let v = match c {
             "show version" => self.version(sw),
             "show interface" => self.interfaces(sw),
@@ -1300,6 +1311,9 @@ impl World {
         if sw.net != N::G {
             c.push_str("ip pim ssm range 232.0.0.0/8\nip igmp snooping\n\n");
         }
+        if sw.net != N::G {
+            c.push_str("class-map type qos match-all PTP\n  match dscp 46\npolicy-map type qos ST2110-IN\n  class PTP\n    set qos-group 7\n  class class-default\n    set qos-group 0\n\n");
+        }
         c.push_str(&format!("vlan 1,{vlan}\nvlan {vlan}\n  name {}\n", Self::vlan_name(sw)));
         if sw.net != N::G {
             c.push_str(&format!("  ip igmp snooping querier 10.{vlan}.0.1\nvlan 999\n  name UNUSED\n"));
@@ -1318,8 +1332,16 @@ impl World {
                 c.push_str(&format!("  switchport access vlan {vlan}\n"));
             }
             c.push_str("  mtu 9216\n");
+            match &sw.plugs[i] {
+                Plug::Dev(..) => c.push_str("  spanning-tree port type edge\n"),
+                Plug::Sw(..) if sw.net != N::G => c.push_str("  spanning-tree port type network\n"),
+                _ => {}
+            }
             if sw.net != N::G && !matches!(sw.plugs[i], Plug::None) {
-                c.push_str("  ptp\n");
+                c.push_str("  service-policy type qos input ST2110-IN\n  ptp\n");
+                if Self::is_trunk(sw, i) {
+                    c.push_str("  ptp announce interval 0\n  ptp sync interval -3\n");
+                }
             }
             c.push_str(if admin { "  no shutdown\n\n" } else { "  shutdown\n\n" });
         }
@@ -1560,6 +1582,11 @@ mod tests {
         let cfg = crate::nxos::mask_secrets(&w.run("leaf-a1", "show running-config").unwrap());
         assert!(cfg.contains("hostname ") && cfg.contains("interface Ethernet1/49\n  description "));
         assert!(!cfg.contains("$5$") && !cfg.contains("0x7b1d") && !cfg.contains("strata-ro"));
+        // La configuration d'un port, comme `show running-config interface`.
+        let port = crate::nxos::port_cfg(&w.run("leaf-a1", "show running-config interface ethernet1/49").unwrap());
+        assert_eq!((port.mode.as_str(), port.allowed.as_str(), port.mtu), ("trunk", "1,110", Some(9216)));
+        assert!(port.ptp && port.policies == ["qos input ST2110-IN"] && !port.shutdown);
+        assert!(w.run("leaf-a1", "show running-config interface ethernet1/99").is_err());
         w.run(
             "leaf-a1",
             "configure terminal ; interface ethernet1/2 ; shutdown",
