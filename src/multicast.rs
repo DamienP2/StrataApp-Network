@@ -162,6 +162,57 @@ impl Conv {
         Ok(a)
     }
 
+    /// Ce qui ne va pas (vide : rien) : les mêmes règles que le Core, qui ignore une convention
+    /// fausse, et que la page des réglages.
+    pub fn issues(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if !(224..=239).contains(&self.prefix) {
+            out.push("the prefix goes from 224 to 239");
+        }
+        let es = [self.e.video, self.e.audio, self.e.data].map(u32::from);
+        if es.iter().any(|e| !(1..=9).contains(e)) {
+            out.push("E goes from 1 to 9");
+        } else if es[0] == es[1] || es[0] == es[2] || es[1] == es[2] {
+            out.push("two essences have the same E");
+        }
+        let rs = [self.r.a, self.r.b].map(u32::from);
+        if rs.iter().any(|r| *r > 9) {
+            out.push("R goes from 0 to 9");
+        } else if rs[0] == rs[1] {
+            out.push("A and B have the same R");
+        }
+        if es.iter().any(|e| rs.iter().any(|r| e * 10 + r > 255)) {
+            out.push("the second byte goes past 255");
+        }
+        let ports: Vec<u16> = PARTS.iter().map(|p| self.port(*p)).collect();
+        if ports.iter().any(|p| *p < 1024) {
+            out.push("a port goes from 1024 to 65535");
+        } else if ports.iter().any(|p| p % 2 == 1) {
+            out.push("a port is odd (RTP: even)");
+        } else if ports
+            .iter()
+            .enumerate()
+            .any(|(i, p)| ports[..i].contains(p))
+        {
+            out.push("two standards have the same port");
+        }
+        if !(1 <= self.ids[0] && self.ids[0] <= self.ids[1] && self.ids[1] <= 254) {
+            out.push("the device IDs go from 1 to 254");
+        } else if !(self.ids[0]..=self.ids[1]).contains(&self.core) {
+            out.push("the Core ID is out of the device IDs");
+        }
+        out
+    }
+
+    /// Les adresses d'un émetteur qui changent en passant de `self` à `to` (A, B ou port d'une
+    /// essence ; ce qui est saisi à la main ne change pas).
+    pub fn moved(&self, to: &Conv, e: &Emitter) -> usize {
+        e.essences()
+            .iter()
+            .filter(|x| self.at(e.id, x).ok() != to.at(e.id, x).ok())
+            .count()
+    }
+
     /// Le motif lisible : « 239.{E}{R}.{ID}.{F} ».
     pub fn pattern(&self) -> String {
         format!("{}.{{E}}{{R}}.{{ID}}.{{F}}", self.prefix)
@@ -751,6 +802,60 @@ mod tests {
             flows,
             extras: vec![],
         }
+    }
+
+    #[test]
+    fn a_convention_is_checked() {
+        assert!(conv().issues().is_empty());
+        let mut c = conv();
+        c.prefix = 240;
+        c.e.audio = 2;
+        c.r.b = 1;
+        c.ports.insert(30, 30001);
+        c.core = 0;
+        assert_eq!(
+            c.issues(),
+            vec![
+                "the prefix goes from 224 to 239",
+                "two essences have the same E",
+                "A and B have the same R",
+                "a port is odd (RTP: even)",
+                "the Core ID is out of the device IDs"
+            ]
+        );
+        let mut c = conv();
+        c.e.data = 26;
+        c.ports.insert(41, 40000);
+        assert_eq!(
+            c.issues(),
+            vec![
+                "E goes from 1 to 9",
+                "the second byte goes past 255",
+                "two standards have the same port"
+            ]
+        );
+    }
+
+    #[test]
+    fn addresses_that_move() {
+        let c = conv();
+        let mut f = Flow::full(1, "PGM", 20, 30, true);
+        f.manual.insert(
+            Slot::Video,
+            Manual {
+                a: Some(ip("239.200.1.1")),
+                b: Some(ip("239.200.2.1")),
+                port: Some(5004),
+            },
+        );
+        let e = em("cam", 30, vec![f]);
+        let mut to = conv();
+        to.ports.insert(30, 32000);
+        // Audio 1 et 2 changent de port ; la vidéo saisie à la main et l'ANC restent.
+        assert_eq!(c.moved(&to, &e), 2);
+        to.prefix = 238;
+        assert_eq!(c.moved(&to, &e), 3);
+        assert_eq!(c.moved(&c, &e), 0);
     }
 
     #[test]

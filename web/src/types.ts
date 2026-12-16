@@ -379,12 +379,14 @@ export type Problem =
 
 export interface Mcast {
   emitters: Emitter[];
-  /** La convention du Core (par défaut s'il ne répond pas). */
+  /** La convention tenue par Network (celle du Core avant son import). */
   convention: Convention;
   /** Son motif : « 239.{E}{R}.{ID}.{F} ». */
   pattern: string;
-  /** Lue du Core. */
+  /** Le Core répond (ses flux envoyés sont dans le plan). */
   fromCore: boolean;
+  /** Administrateur : le lien vers les réglages de la convention. */
+  admin: boolean;
   problems: Problem[];
   deviations: Deviation[];
   total: number;

@@ -1,7 +1,8 @@
 //! Ce que Network demande au Core, sur la machine (`STRATA_CORE_URL`, sans session) : le matériel
 //! partagé (`/api/hardware/shared`) — si le serveur a des cartes média (`media1`) et les flux
 //! ST 2110 du Core (la colonne « Utilisé par » du plan multicast) ; la convention d'adressage
-//! multicast et les flux envoyés du Core (`/api/hardware/convention`). Les plages des équipements
+//! multicast suivie par le Core et ses flux envoyés (`/api/hardware/convention`, importée au premier
+//! lancement ; Network la tient ensuite et prévient le Core quand elle change). Les plages des équipements
 //! sont lues sur la machine (`scan::describe`), pas ici.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,6 +63,19 @@ impl Core {
     /// La convention multicast du Core et ses flux envoyés (sans cache : relue par le sondage).
     pub fn convention(&self) -> Result<CoreConv, String> {
         CoreConv::of(&self.get("/api/hardware/convention")?)
+    }
+
+    /// Dit au Core que la convention tenue par Network a changé : il la relit aussitôt
+    /// (`POST /api/hardware/convention/changed`, sans corps).
+    pub fn convention_changed(&self) -> Result<(), String> {
+        let id = std::env::var("STRATA_APP_ID").unwrap_or_else(|_| "network".into());
+        let path = "/api/hardware/convention/changed";
+        self.agent
+            .post(format!("{}{path}", self.base))
+            .header(APP_HEADER, id)
+            .send_empty()
+            .map(|_| ())
+            .map_err(|e| format!("Core {path}: {e}"))
     }
 
     pub fn forget(&self) {

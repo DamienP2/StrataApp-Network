@@ -141,8 +141,8 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   encore vu sur le réseau (nom, type, IP s'il en a une, ID). Les colonnes ont une largeur fixe
   (un texte trop long : « … », en entier en infobulle). Un émetteur se modifie (nom, ID ; un ID
   changé recalcule ses adresses, après confirmation) ou se retire du plan (ses ID sont libérés,
-  l'équipement reste). Le motif de la convention est montré, en lecture seule, avec un lien
-  « Core ↗ » vers sa page (`/reglages/flux/st2110/convention`). L'émetteur du Core (l'équipement du
+  l'équipement reste). Le motif de la convention est montré, avec (administrateurs) une roue
+  vers ses réglages dans le Core (`/reglages/applis/network/convention`). L'émetteur du Core (l'équipement du
   serveur, l'ID `core`) montre les flux envoyés du Core tels que le Core les envoie, en lecture
   seule (ni « + Flux », ni menu, ni saisie ; un cadenas et « Core ↗ » vers sa page ; une adresse
   saisie à la main dans le Core porte un crayon gris et compte dans le plan) ; il n'est pas
@@ -155,13 +155,27 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
 
 ## Convention multicast
 
-Tenue par le Core (*Flux › 2110 › Convention*, Core 0.5.141 ou plus). Network la lit par une seule
-fonction (`App::convention`), relue toutes les 3 s (`GET $STRATA_CORE_URL/api/hardware/convention`,
-depuis la machine, sans session) et gardée tant que sa révision ne change pas ; sans réponse du
-Core trois fois de suite, la convention par défaut ci-dessous. La plage des ID des équipements
-vient du Core (`ids`) ; l'ID du Core (`core`) est réservé à son émetteur. Après un changement, les
-adresses de la convention d'avant encore vues sur les switchs deviennent des écarts, avec leur
-nouvelle adresse (une réattribution ; rien n'est poussé aux équipements).
+Tenue par Network (Core 0.5.148 ou plus), que le Core suit pour ses flux envoyés. Elle se règle
+dans les réglages de Network, dans le Core (*Réglages › Network › Convention multicast*,
+administrateurs) : `settings = "/strata/settings"` donne une section `page` qui montre
+`/?p=cv&embed=1` en cadre. Préfixe, plage des ID des équipements, ID du Core, E par essence, R
+par réseau, port par norme, l'aperçu d'un flux d'un émetteur ; les mêmes contrôles que le Core
+(préfixe 224 à 239, E de 1 à 9 et distincts, R de 0 à 9 et distincts, ports pairs, distincts, de
+1024 à 65535, l'ID du Core dans la plage et pas pris par un équipement). Enregistrer dit d'abord,
+par émetteur, combien d'adresses changent (les saisies à la main restent).
+
+- **Gardée** dans `convention.json` ; lue par une seule fonction (`App::convention`).
+- **Donnée au Core** : `convention = "/strata/convention"` dans la fiche ; `GET /strata/convention`
+  → `{"convention": {prefix, e, r, ports, ids, core}}` (503 tant qu'elle n'est pas importée : le
+  Core garde la sienne). À chaque changement, `POST $STRATA_CORE_URL/api/hardware/convention/changed`
+  (sans corps) : le Core la relit aussitôt (sinon dans les 30 s) et réattribue ses flux envoyés.
+- **Migration** : au premier lancement, celle du Core (`GET /api/hardware/convention`) est reprise
+  telle quelle : rien ne change.
+- Les flux envoyés du Core (son émetteur, l'ID `core`) sont relus toutes les 3 s par la même
+  lecture ; sans réponse du Core trois fois de suite, son émetteur n'est plus montré.
+- Après un changement, les adresses de la convention d'avant encore vues sur les switchs
+  deviennent des écarts, avec leur nouvelle adresse (une réattribution ; rien n'est poussé aux
+  équipements).
 
 Par défaut : `239.{E}{R}.{ID}.{F}`, port = partie ST 2110 × 1000.
 

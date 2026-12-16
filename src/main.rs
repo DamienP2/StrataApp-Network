@@ -81,6 +81,9 @@ pub struct App {
     pub conv_misses: AtomicU32,
     /// La convention d'avant le dernier changement (les adresses que les switchs voient encore).
     pub prev_conv: RwLock<Option<multicast::Conv>>,
+    /// La convention tenue par Network (`convention.json`), que le Core suit ; aucune : pas encore
+    /// importée du Core (premier lancement).
+    pub own_conv: RwLock<Option<multicast::Conv>>,
 }
 
 impl App {
@@ -132,12 +135,55 @@ impl App {
         }
     }
 
-    /// La convention d'adressage multicast : la seule lecture, pour tout Network. Celle du Core
-    /// (Flux › 2110 › Convention) ; sans Core, la convention par défaut.
+    /// La convention d'adressage multicast : la seule lecture, pour tout Network. Celle que Network
+    /// tient (ses réglages) ; pas encore importée : celle du Core, sinon celle par défaut.
     pub fn convention(&self) -> multicast::Conv {
-        self.core_conv()
-            .map(|c| c.convention)
-            .unwrap_or_default()
+        if let Some(c) = self.held_convention() {
+            return c;
+        }
+        self.core_conv().map(|c| c.convention).unwrap_or_default()
+    }
+
+    /// La convention tenue par Network (aucune avant son import du Core).
+    pub fn held_convention(&self) -> Option<multicast::Conv> {
+        self.own_conv.read().unwrap().clone()
+    }
+
+    /// Change la convention : contrôlée, gardée (`convention.json`), puis le Core prévenu. Les
+    /// adresses de l'ancienne encore vues sur les switchs deviennent des écarts.
+    pub fn set_convention(&self, c: multicast::Conv) -> Result<bool, String> {
+        if let Some(e) = c.issues().first() {
+            return Err(e.to_string());
+        }
+        let was = self.convention();
+        if self.held_convention().as_ref() == Some(&c) {
+            return Ok(false);
+        }
+        self.keep_convention(&c)?;
+        if was != c {
+            *self.prev_conv.write().unwrap() = Some(was);
+        }
+        tracing::info!("convention {} set", c.pattern());
+        self.tell_core();
+        Ok(true)
+    }
+
+    /// Garde la convention tenue (en mémoire et dans `convention.json`).
+    fn keep_convention(&self, c: &multicast::Conv) -> Result<(), String> {
+        store::write_json(&self.data_dir.join("convention.json"), c, false)
+            .map_err(|e| format!("cannot save convention.json: {e}"))?;
+        *self.own_conv.write().unwrap() = Some(c.clone());
+        Ok(())
+    }
+
+    /// Prévient le Core que la convention a changé (il la relit aussitôt ; sinon dans les 30 s).
+    fn tell_core(&self) {
+        if self.demo.is_some() {
+            return;
+        }
+        if let Err(e) = self.core.convention_changed() {
+            tracing::warn!("{e}: the Core reads the convention within 30 s");
+        }
     }
 
     /// Ce que le Core dit de la convention (ses flux envoyés compris), s'il répond.
@@ -149,18 +195,25 @@ impl App {
     /// Trois lectures manquées de suite : la convention par défaut.
     pub fn refresh_convention(&self) {
         use std::sync::atomic::Ordering;
+        let held = self.held_convention();
         let got = match &self.demo {
-            Some(w) => Ok(w.convention()),
+            Some(w) => Ok(w.convention(held.as_ref())),
             None => self.core.convention(),
         };
         match got {
             Ok(c) => {
                 self.conv_misses.store(0, Ordering::SeqCst);
-                let mut cur = self.conv.write().unwrap();
-                let was = cur.as_ref().map_or_else(multicast::Conv::default, |x| x.convention.clone());
-                if was != c.convention {
-                    *self.prev_conv.write().unwrap() = Some(was);
+                if held.is_none() {
+                    // Premier lancement : la convention du Core, reprise telle quelle (rien ne change).
+                    match self.keep_convention(&c.convention) {
+                        Ok(()) => tracing::info!(
+                            "convention {} imported from the Core",
+                            c.convention.pattern()
+                        ),
+                        Err(e) => tracing::error!("ERROR {e}"),
+                    }
                 }
+                let mut cur = self.conv.write().unwrap();
                 if cur.as_ref() != Some(&c) {
                     if cur.as_ref().map(|x| &x.revision) != Some(&c.revision) {
                         tracing::info!(
@@ -174,13 +227,8 @@ impl App {
             }
             Err(e) => {
                 if self.conv_misses.fetch_add(1, Ordering::SeqCst) + 1 == CONV_MISSES {
-                    tracing::warn!("{e}: default convention");
-                    let mut cur = self.conv.write().unwrap();
-                    if let Some(was) = cur.take().map(|x| x.convention) {
-                        if was != multicast::Conv::default() {
-                            *self.prev_conv.write().unwrap() = Some(was);
-                        }
-                    }
+                    tracing::warn!("{e}: no Core emitter");
+                    self.conv.write().unwrap().take();
                 }
             }
         }
@@ -477,6 +525,47 @@ async fn access(State(s): State<Arc<App>>, me: User) -> Json<Value> {
     Json(json!({ "access": s.access(&me) }))
 }
 
+/// La convention tenue par Network, lue par le Core sur la machine (docs du Core : « Tenir la
+/// convention »). Pas encore importée du Core : 503, le Core garde la sienne.
+async fn convention(State(s): State<Arc<App>>) -> Response {
+    match s.held_convention() {
+        Some(c) => Json(json!({ "convention": c })).into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "convention not imported yet",
+        )
+            .into_response(),
+    }
+}
+
+/// Les réglages de Network montrés par le Core : la convention, une page de Network en cadre.
+async fn settings(headers: axum::http::HeaderMap) -> Json<Value> {
+    let fr = headers
+        .get("x-strata-lang")
+        .and_then(|v| v.to_str().ok())
+        .is_none_or(|l| l.starts_with("fr"));
+    let name = if fr {
+        "Convention multicast"
+    } else {
+        "Multicast convention"
+    };
+    Json(json!({ "sections": [
+        { "id": "convention", "name": name, "icon": "radio", "page": "/?p=cv&embed=1", "cards": [] }
+    ] }))
+}
+
+/// `convention.json`, s'il est là et lisible.
+fn load_convention(dir: &std::path::Path) -> Option<multicast::Conv> {
+    let text = std::fs::read_to_string(dir.join("convention.json")).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            tracing::error!("ERROR convention.json: {e}");
+            None
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -501,6 +590,12 @@ async fn main() {
         .is_ok_and(|v| v == "1")
         .then(|| Arc::new(demo::World::new()));
     let mut inv = Inventory::load(&data_dir);
+    // La convention tenue par Network (la démo repart de celle par défaut, importée du Core simulé).
+    let own_conv = if demo.is_some() {
+        None
+    } else {
+        load_convention(&data_dir)
+    };
     let sw = Switches::load(&data_dir, demo.clone());
     if let Some(w) = &demo {
         // La démo repart de sa régie simulée à chaque lancement.
@@ -520,6 +615,7 @@ async fn main() {
         conv: RwLock::new(None),
         conv_misses: AtomicU32::new(0),
         prev_conv: RwLock::new(None),
+        own_conv: RwLock::new(own_conv),
     });
     tracing::info!(
         "Strata Network {} on {bind}, Core {core_url}{}",
@@ -561,6 +657,8 @@ async fn main() {
     }
     let router = Router::new()
         .route("/strata/access", get(access))
+        .route("/strata/convention", get(convention))
+        .route("/strata/settings", get(settings))
         .route("/api/me", get(me))
         .merge(api::routes())
         .fallback(web)
@@ -584,4 +682,59 @@ async fn main() {
         .with_graceful_shutdown(shutdown)
         .await;
     tracing::info!("Strata Network stopped");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(dir: &std::path::Path) -> App {
+        let w = Arc::new(demo::World::new());
+        App {
+            data_dir: dir.to_path_buf(),
+            core: core::Core::new("http://127.0.0.1:9"),
+            inv: RwLock::new(w.inventory()),
+            sw: Arc::new(Switches::load(dir, Some(w.clone()))),
+            demo: Some(w),
+            nets: RwLock::new(Vec::new()),
+            scanning: AtomicBool::new(false),
+            write: Mutex::new(()),
+            names: names::Cache::default(),
+            conv: RwLock::new(None),
+            conv_misses: AtomicU32::new(0),
+            prev_conv: RwLock::new(None),
+            own_conv: RwLock::new(None),
+        }
+    }
+
+    #[test]
+    fn the_convention_is_imported_then_held() {
+        let dir = std::env::temp_dir().join(format!("strata-network-conv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = app(&dir);
+        assert!(a.held_convention().is_none());
+        // Premier lancement : celle du Core, reprise telle quelle.
+        a.refresh_convention();
+        assert_eq!(a.held_convention(), Some(multicast::Conv::default()));
+        assert_eq!(load_convention(&dir), Some(multicast::Conv::default()));
+        // Changée dans Network : gardée, suivie par le Core (simulé), l'ancienne retenue pour les écarts.
+        let mut c = multicast::Conv {
+            prefix: 238,
+            core: 5,
+            ..Default::default()
+        };
+        assert_eq!(a.set_convention(c.clone()), Ok(true));
+        assert_eq!(a.set_convention(c.clone()), Ok(false));
+        assert_eq!(load_convention(&dir), Some(c.clone()));
+        assert_eq!(a.previous_convention(), Some(multicast::Conv::default()));
+        a.refresh_convention();
+        let cc = a.core_conv().unwrap();
+        assert_eq!((cc.convention.prefix, cc.convention.core), (238, 5));
+        assert!(cc.senders[0].essences[0].a.unwrap().0.octets()[..3] == [238, 21, 5]);
+        assert_eq!(a.convention(), c);
+        // Une convention fausse est refusée.
+        c.r.b = c.r.a;
+        assert_eq!(a.set_convention(c), Err("A and B have the same R".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

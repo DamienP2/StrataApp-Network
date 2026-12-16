@@ -1,10 +1,12 @@
 // La coquille de Network : la barre du haut (titre de la page au centre, heure, personne), le rail
-// des quatre pages à gauche (Équipements, Switchs, Topologie, Multicast).
+// des quatre pages à gauche (Équipements, Switchs, Topologie, Multicast). `?p=cv&embed=1` : la
+// convention multicast seule, montrée en cadre dans les réglages du Core.
 import { useEffect, useState } from 'react';
 import { Monitor, Network as NetIcon, Radio } from 'lucide-react';
 import { TopBar, UserMenu, setLang, setTheme, t, useLang, type ThemePref } from '@strata/ui';
 import { api } from './api';
 import { ServerClock } from './clock';
+import { ConventionPage } from './Convention';
 import { Devices } from './Devices';
 import { Multicast } from './Multicast';
 import { setPrefUser } from './prefs';
@@ -46,6 +48,14 @@ export function App() {
       .catch(() => setTimeout(() => location.reload(), 3000));
   }, []);
   if (!me) return null;
+  // Une page des réglages, en cadre dans le Core (Réglages › Network) : elle seule.
+  const q = new URLSearchParams(location.search);
+  if (q.get('embed') === '1' && q.get('p') === 'cv')
+    return (
+      <div className="nw-embed">
+        <ConventionPage />
+      </div>
+    );
   return <Main me={me} />;
 }
 

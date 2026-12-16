@@ -5,6 +5,8 @@ import { ApiError } from './api';
 export function friendly(e: unknown): string {
   if (e instanceof ApiError && e.status === 0) return t('The server does not answer');
   const m = ((e as Error)?.message ?? String(e)).trim();
+  const by = /^ID (\d+) already taken by (.*)$/.exec(m);
+  if (by) return t('ID {id} already taken by {who}', { id: by[1], who: by[2] });
   const id = /^ID (\d+) already taken$/.exec(m);
   if (id) return t('ID {id} already taken', { id: id[1] });
   const out = /^ID (\d+) out of 1-254$/.exec(m);

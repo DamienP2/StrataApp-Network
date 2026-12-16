@@ -946,10 +946,11 @@ impl World {
         out
     }
 
-    /// La convention du Core simulé (`/api/hardware/convention`) : la convention par défaut, les
-    /// flux envoyés du serveur (ID 1), l'un avec une adresse saisie à la main.
-    pub fn convention(&self) -> crate::core::CoreConv {
-        let c = multicast::Conv::default();
+    /// La convention du Core simulé (`/api/hardware/convention`) : celle tenue par Network (celle
+    /// par défaut avant son import), les flux envoyés du serveur (ID `core`), l'un avec une adresse
+    /// saisie à la main.
+    pub fn convention(&self, held: Option<&multicast::Conv>) -> crate::core::CoreConv {
+        let c = held.cloned().unwrap_or_default();
         let (flows, _) = DEVICES[0].plan();
         let senders: Vec<Value> = flows
             .iter()

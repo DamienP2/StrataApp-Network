@@ -4,9 +4,11 @@ version = "0.5.1"
 icon = "network"
 port = 8110
 access = "/strata/access"
+convention = "/strata/convention"
+settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.141, <1"
+core = ">=0.5.148, <1"
 
 [run]
 command = "bin/strata-network"

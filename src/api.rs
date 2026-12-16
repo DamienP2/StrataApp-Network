@@ -49,6 +49,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/switches/{id}/config", get(switch_config))
         .route("/api/switches/{id}/st2110", get(switch_2110))
         .route("/api/topology", get(topo))
+        .route("/api/convention", get(get_convention).post(set_convention))
         .route("/api/multicast", get(mcast))
         .route("/api/multicast/preview", get(preview))
         .route("/api/multicast/emitters", post(add_emitter))
@@ -1087,6 +1088,87 @@ fn seen_groups(s: &App) -> Vec<SeenGroup> {
     v
 }
 
+/// La convention tenue par Network (réglages, administrateurs) et les émetteurs du plan (l'aperçu).
+async fn get_convention(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
+    admin(&me)?;
+    let inv = s.inv.read().unwrap();
+    let core = s.core_emitter(&inv);
+    let em = plan::emitters(&inv, core.as_ref());
+    let emitters: Vec<Value> = em
+        .iter()
+        .map(|e| {
+            let mut flows: Vec<&multicast::Flow> = e.flows.iter().collect();
+            flows.sort_by_key(|f| f.n);
+            json!({ "key": e.key, "name": e.name, "id": e.id,
+                    "core": core.as_ref().is_some_and(|c| c.key == e.key),
+                    "flows": flows.iter().map(|f| json!({ "n": f.n, "name": f.name, "video": f.video, "audio": f.audio[0] })).collect::<Vec<_>>() })
+        })
+        .collect();
+    Ok(Json(json!({
+        "convention": s.convention(),
+        "held": s.held_convention().is_some(),
+        "emitters": emitters,
+    })))
+}
+
+fn admin(me: &User) -> ApiResult<()> {
+    if me.admin {
+        Ok(())
+    } else {
+        Err(err(StatusCode::FORBIDDEN, "administrators only"))
+    }
+}
+
+#[derive(Deserialize)]
+struct ConvIn {
+    convention: multicast::Conv,
+    #[serde(default)]
+    dry: bool,
+}
+
+/// Change la convention (`dry` : seulement dire, par émetteur, combien d'adresses changent). L'ID
+/// du Core ne peut pas être celui d'un équipement.
+async fn set_convention(
+    State(s): State<Arc<App>>,
+    me: User,
+    Json(b): Json<ConvIn>,
+) -> ApiResult<Json<Value>> {
+    admin(&me)?;
+    let c = b.convention;
+    if let Some(e) = c.issues().first() {
+        return Err(err(StatusCode::BAD_REQUEST, *e));
+    }
+    let was = s.convention();
+    let moved: Vec<Value> = {
+        let inv = s.inv.read().unwrap();
+        let core = s.core_emitter(&inv);
+        let em = plan::emitters(&inv, core.as_ref());
+        if let Some(e) = em.iter().find(|e| {
+            core.as_ref().is_none_or(|x| x.key != e.key) && e.reserved().contains(&c.core)
+        }) {
+            return Err(err(
+                StatusCode::CONFLICT,
+                format!("ID {} already taken by {}", c.core, e.name),
+            ));
+        }
+        em.iter()
+            .filter(|e| core.as_ref().is_none_or(|x| x.key != e.key))
+            .map(|e| json!({ "name": e.name, "moved": was.moved(&c, e) }))
+            .filter(|v| v["moved"].as_u64() > Some(0))
+            .collect()
+    };
+    if b.dry {
+        return Ok(Json(json!({ "emitters": moved })));
+    }
+    let s2 = s.clone();
+    blocking(move || s2.set_convention(c))
+        .await?
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(
+        json!({ "convention": s.convention(), "emitters": moved }),
+    ))
+}
+
 async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     see(&s, &me)?;
     let s2 = s.clone();
@@ -1135,7 +1217,8 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
             v
         })
         .collect();
-    let taken: BTreeSet<u32> = em.iter().flat_map(|e| e.reserved()).collect();
+    let mut taken: BTreeSet<u32> = em.iter().flat_map(|e| e.reserved()).collect();
+    taken.insert(c.core);
     let free = c.id_range().find(|i| !taken.contains(i)).unwrap_or(0);
     let candidates: Vec<Value> = candidates(&inv)
         .into_iter()
@@ -1145,8 +1228,9 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     Ok(Json(json!({
         "emitters": emitters,
         "convention": c,
-        "pattern": cc.as_ref().map_or_else(|| multicast::Conv::default().pattern(), |x| x.pattern.clone()),
+        "pattern": c.pattern(),
         "fromCore": cc.is_some(),
+        "admin": me.admin,
         "problems": multicast::validate(&c, &em),
         "deviations": gaps,
         "total": em.iter().map(|e| e.flows.len()).sum::<usize>(),

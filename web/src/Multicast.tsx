@@ -1,14 +1,15 @@
 // La page Multicast : le plan d'adressage ST 2110 par émetteur, flux par flux comme dans le Core
 // (une vidéo, Audio 1, Audio 2, l'ANC), chaque essence avec ses adresses A et B et son port
-// (`239.21.23.1:20000`), selon la convention du Core (montrée ici, réglée dans le Core : Flux ›
-// 2110 › Convention) ; une adresse ou un port se saisit en place, « Convention » les remet.
+// (`239.21.23.1:20000`), selon la convention tenue par Network (montrée ici, réglée dans ses
+// réglages, dans le Core : Réglages › Network › Convention multicast ; le Core la suit) ; une
+// adresse ou un port se saisit en place, « Convention » les remet.
 // Ajouter, renommer, supprimer un flux ; un émetteur modifié (nom, ID) ou retiré du plan ; l'export
 // CSV et les écarts vus sur les switchs. L'émetteur du Core montre ses flux envoyés, en lecture
 // seule (signalé : un cadenas, le lien vers le Core), et n'est pas choisi d'office. Le tableau a des
 // colonnes de largeur fixe (un texte trop long : « … », en entier en infobulle). « + Équipement »
 // fait émetteur un équipement vu, ou un nouveau, pas encore vu sur le réseau.
 import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react';
-import { Ellipsis, Lock, Pencil, Radio, RotateCcw } from 'lucide-react';
+import { Ellipsis, Lock, Pencil, Radio, RotateCcw, Settings } from 'lucide-react';
 import { Dropdown, Empty, Field, Modal, Segmented, confirmDialog, openContextMenu, t, tn, toast, type MenuItem } from '@strata/ui';
 import { api } from './api';
 import { DevicePick } from './DevicePick';
@@ -428,9 +429,11 @@ function Plan({
         <span className="nw-muted">{`${t('{n} flows', { n: data.total })} · ${tn(data.emitters.length, '{n} emitter', '{n} emitters')}`}</span>
         <span className="nw-sp" />
         <span className="nw-mono nw-muted">{data.pattern || pattern(data.convention)}</span>
-        <a className="nw-corelink" href={`${core}/reglages/flux/st2110/convention`} target="_blank" rel="noopener noreferrer">
-          Core ↗
-        </a>
+        {data.admin && (
+          <a className="nw-corelink" href={`${core}/reglages/applis/network/convention`} target="_blank" rel="noopener noreferrer" title={t('Multicast convention')}>
+            <Settings size={13} />
+          </a>
+        )}
       </div>
       <div className="nw-card nw-fit">
         <table className="nw-plan nw-fixed" style={{ width: planWidth(keys, manage) }}>
