@@ -260,14 +260,25 @@ function ess(e: Emitter, part: number, f: number): Ess {
   return Object.assign(r, convOf(e.id, r));
 }
 
+/** Les essences d'un flux : la norme de la vidéo et des audios (0 : sans), l'ANC ; au moins une. */
+function setEss(e: Emitter, f: Flow, video: number, audio: number, anc: boolean) {
+  if (!video && !audio && !anc) throw new Refused(400, 'a flow needs at least one essence');
+  const keep = (r: Ess | null, part: number, fn: number) => (!part ? null : r && r.part === part ? r : ess(e, part, fn));
+  f.video = keep(f.video, video, f.n);
+  f.audio = [keep(f.audio[0], audio, 2 * f.n - 1), keep(f.audio[1], audio, 2 * f.n)];
+  f.anc = anc ? (f.anc ?? ess(e, 40, f.n)) : null;
+}
+
 /** Les flux qu'ajouterait « + Flux » : aux premiers numéros libres, selon la convention. */
-function newFlows(e: Emitter, count: number, video: number, audio: number, name: string): Flow[] {
+function newFlows(e: Emitter, count: number, video: number, audio: number, anc: boolean, name: string): Flow[] {
   const used = new Set(e.flows.map((f) => f.n));
   const out: Flow[] = [];
   for (let n = 1; out.length < count; n++) {
     if (used.has(n)) continue;
     const k = out.length;
-    out.push({ n, name: !name.trim() ? '' : count > 1 ? `${name.trim()} ${k + 1}` : name.trim(), video: ess(e, video, n), audio: [ess(e, audio, 2 * n - 1), ess(e, audio, 2 * n)], anc: ess(e, 40, n) });
+    const f: Flow = { n, name: !name.trim() ? '' : count > 1 ? `${name.trim()} ${k + 1}` : name.trim(), video: null, audio: [null, null], anc: null };
+    setEss(e, f, video, audio, anc);
+    out.push(f);
   }
   return out;
 }
@@ -286,7 +297,7 @@ function route(method: string, url: URL, body: Json): unknown {
       const q = url.searchParams;
       const e = emitter(q.get('device') ?? '');
       const count = Number(q.get('count')) || 1;
-      return { count, flows: newFlows(e, Math.min(count, 8), Number(q.get('video')), Number(q.get('audio')), ''), error: null, clash: [], reserve: null };
+      return { count, flows: newFlows(e, Math.min(count, 8), Number(q.get('video')), Number(q.get('audio')), q.get('anc') !== 'false', ''), error: null, clash: [], reserve: null };
     }
     const key = p + decodeURIComponent(url.search);
     if (key in db) return db[key];
@@ -299,6 +310,7 @@ function route(method: string, url: URL, body: Json): unknown {
   if (m) {
     const e = emitter(decodeURIComponent(m[1]));
     const f = flowOf(e, Number(m[2]));
+    if (method === 'PUT' && Array.isArray(body.ess)) setEss(e, f, Number(body.ess[0]), Number(body.ess[1]), !!body.ess[2]);
     if (method === 'PUT' && typeof body.name === 'string') f.name = body.name.trim();
     if (method === 'DELETE') e.flows = e.flows.filter((x) => x !== f);
     recount();
@@ -308,7 +320,7 @@ function route(method: string, url: URL, body: Json): unknown {
   if (m) return toConvention(emitter(decodeURIComponent(m[1])), body.n as number | undefined), { ok: true };
   if (p === '/api/multicast/flows' && method === 'POST') {
     const e = emitter(String(body.device));
-    const add = newFlows(e, Number(body.count) || 1, Number(body.video), Number(body.audio), String(body.name ?? ''));
+    const add = newFlows(e, Number(body.count) || 1, Number(body.video), Number(body.audio), body.anc !== false, String(body.name ?? ''));
     e.flows = [...e.flows, ...add].sort((a, b) => a.n - b.n);
     recount();
     return { added: add.length };

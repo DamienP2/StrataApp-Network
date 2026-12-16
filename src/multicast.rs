@@ -401,6 +401,32 @@ impl Flow {
             manual: BTreeMap::new(),
         }
     }
+
+    /// Ses essences : la norme de la vidéo et des deux audios (0 : sans), l'ANC. Au moins une ;
+    /// les saisies à la main des essences retirées sont oubliées.
+    pub fn set_essences(&mut self, video: u8, audio: u8, anc: bool) -> Result<(), String> {
+        if !matches!(video, 0 | 20 | 22) {
+            return Err(format!("no video in ST 2110-{video}"));
+        }
+        if !matches!(audio, 0 | 30 | 31) {
+            return Err(format!("no audio in ST 2110-{audio}"));
+        }
+        if video == 0 && audio == 0 && !anc {
+            return Err("a flow needs at least one essence".into());
+        }
+        let some = |x: u8| (x != 0).then_some(x);
+        self.video = some(video);
+        self.audio = [some(audio), some(audio)];
+        self.anc = anc;
+        let gone = |s: &Slot| match s {
+            Slot::Video => video == 0,
+            Slot::Audio1 | Slot::Audio2 => audio == 0,
+            Slot::Anc => !anc,
+            Slot::Extra => false,
+        };
+        self.manual.retain(|s, _| !gone(s));
+        Ok(())
+    }
 }
 
 /// Une essence de données hors flux (2110-41, -43) : sa partie, son F.

@@ -50,7 +50,16 @@ body { background: var(--bg); }
 
 /* Tableaux */
 .nw-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin: 14px 16px; overflow: hidden; }
-.nw-card.nw-wide { overflow: clip; width: max-content; min-width: calc(100% - 32px); }
+.nw-card.nw-wide { overflow: clip; min-width: min-content; }
+.nw-card.nw-wide > table { width: 100%; }
+/* Le tableau des IP tient dans la largeur : noms, types, ports et étiquettes passent à la ligne. */
+.nw-app .nw-devs td { white-space: normal; padding-left: 8px; padding-right: 8px; }
+.nw-app .nw-devs th { padding-left: 8px; padding-right: 8px; white-space: normal; }
+.nw-devs .nw-st, .nw-devs .nw-ipl, .nw-devs .nw-ports, .nw-devs .nw-freeip { flex-wrap: wrap; }
+.nw-devs .nw-mono, .nw-devs .nw-name, .nw-devs .nw-muted { white-space: nowrap; }
+.nw-devs .nw-lead .nw-st { flex-wrap: nowrap; }
+.nw-app .nw-devs th:not(.nw-lead) { position: relative; padding-right: 22px; }
+.nw-devs th .nw-fbtn { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); margin: 0; }
 .nw-app table { width: 100%; border-collapse: collapse; }
 .nw-app th { font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; color: var(--text-3); text-transform: uppercase; text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 1; white-space: nowrap; }
 .nw-app td { padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -208,6 +217,10 @@ body { background: var(--bg); }
 .nw-chips { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .nw-chip { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); min-width: 0; cursor: pointer; }
 .nw-chip b { font-weight: 600; }
+.nw-chips.three { grid-template-columns: repeat(3, 1fr); }
+.nw-chips.three .nw-chip { align-content: start; cursor: default; }
+.nw-chiph { display: flex; align-items: center; gap: 8px; height: 20px; cursor: pointer; }
+.nw-chip.off b { color: var(--text-3); }
 .nw-msgs { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 
 /* Fenêtres */

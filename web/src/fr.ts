@@ -81,7 +81,7 @@ export const fr: Record<string, string> = {
   IT: 'Informatique',
   // Équipements
   Scan: 'Scanner',
-  Vendor: 'Constructeur',
+  Vendor: 'Marque',
   'ID 2110': 'ID 2110',
   Seen: 'Vu',
   New: 'Nouveaux',

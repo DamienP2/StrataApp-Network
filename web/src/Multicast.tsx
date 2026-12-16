@@ -8,7 +8,7 @@
 // seule (signalé : un cadenas, le lien vers le Core), et n'est pas choisi d'office. Le tableau a des
 // colonnes de largeur fixe (un texte trop long : « … », en entier en infobulle). « + Équipement »
 // fait émetteur un équipement vu, ou un nouveau, pas encore vu sur le réseau.
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { Ellipsis, Lock, Pencil, Radio, RotateCcw, Settings } from 'lucide-react';
 import { Dropdown, Empty, Field, Modal, Segmented, confirmDialog, openContextMenu, t, tn, toast, type MenuItem } from '@strata/ui';
 import { api } from './api';
@@ -42,6 +42,7 @@ export function Multicast({ me }: { me: Me }) {
   const [sel, setSel] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('');
   const [flow, setFlow] = useState(false);
+  const [essFlow, setEssFlow] = useState<Flow | null>(null);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Emitter | null>(null);
   const emitters = data?.emitters ?? [];
@@ -154,6 +155,7 @@ export function Multicast({ me }: { me: Me }) {
                   });
                   if (ok) await call('DELETE', flowPath(e, f.n));
                 }}
+                onEss={setEssFlow}
               />
             )}
           </div>
@@ -176,6 +178,17 @@ export function Multicast({ me }: { me: Me }) {
           onClose={() => setFlow(false)}
           onDone={() => {
             setFlow(false);
+            refresh();
+          }}
+        />
+      )}
+      {essFlow && e && (
+        <EssDialog
+          e={e}
+          f={essFlow}
+          onClose={() => setEssFlow(null)}
+          onDone={() => {
+            setEssFlow(null);
             refresh();
           }}
         />
@@ -323,6 +336,7 @@ function Plan({
   onAddr,
   onConvention,
   onDelete,
+  onEss,
 }: {
   e: Emitter;
   data: Mcast;
@@ -337,6 +351,7 @@ function Plan({
   /** Remettre selon la convention un flux, ou tous (null). */
   onConvention: (f: Flow | null) => void;
   onDelete: (f: Flow) => void;
+  onEss: (f: Flow) => void;
 }) {
   const keys = KEYS[tab];
   const [edit, setEdit] = useState<number | null>(null);
@@ -353,6 +368,7 @@ function Plan({
   const extras = e.extras.filter((x): x is Ess => !!x);
   const rowMenu = (f: Flow): MenuItem[] => [
     { label: t('Rename'), onClick: () => setEdit(f.n) },
+    { label: t('Essences'), onClick: () => onEss(f) },
     ...(handCount(f) ? [{ label: t('To the convention'), onClick: () => onConvention(f) }] : []),
     { label: t('Delete'), danger: true, onClick: () => onDelete(f) },
   ];
@@ -517,23 +533,111 @@ function Plan({
   );
 }
 
-/** Ajouter des flux à l'émetteur : chacun une vidéo, deux audios et l'ANC s'il est coché, aux
- * premiers numéros libres ; l'aperçu de leurs adresses. */
+/** Les essences choisies d'un flux : la vidéo, les deux audios (avec leur norme), l'ANC. */
+interface EssSel {
+  v: boolean;
+  video: string;
+  a: boolean;
+  audio: string;
+  anc: boolean;
+}
+
+/** Ce qu'attend le serveur : la norme de la vidéo et des audios (0 : sans), l'ANC. */
+const essBody = (s: EssSel) => ({ video: s.v ? Number(s.video) : 0, audio: s.a ? Number(s.audio) : 0, anc: s.anc });
+const essAny = (s: EssSel) => s.v || s.a || s.anc;
+/** Les colonnes des essences choisies. */
+const essKeys = (s: EssSel) => ESS_KEYS.filter((k) => (k === 'video' ? s.v : k === 'anc' ? s.anc : s.a));
+/** Les essences d'un flux existant. */
+const essSelOf = (f: Flow): EssSel => ({
+  v: !!f.video,
+  video: String(f.video?.part ?? 20),
+  a: !!(f.audio[0] ?? f.audio[1]),
+  audio: String((f.audio[0] ?? f.audio[1])?.part ?? 30),
+  anc: !!f.anc,
+});
+
+/** Choisir les essences : Vidéo, Audio 1 + 2 et ANC, chacune cochée ou non (au moins une). */
+function EssPick({ s, onChange }: { s: EssSel; onChange: (s: EssSel) => void }) {
+  const norm = (k: number) => NORMS[k].map((x) => ({ value: String(x), label: `2110-${x} · ${t(PART_NAME[x] ?? '')}` }));
+  const chip = (on: boolean, label: string, flip: (on: boolean) => void, pick?: ReactNode) => (
+    <div className={`nw-chip ${on ? '' : 'off'}`}>
+      <label className="nw-chiph">
+        <input type="checkbox" className="nw-tick" checked={on} onChange={(ev) => flip(ev.target.checked)} />
+        <b>{label}</b>
+      </label>
+      {pick}
+    </div>
+  );
+  return (
+    <div className="nw-chips three">
+      {chip(s.v, t('Video'), (v) => onChange({ ...s, v }), <Dropdown value={s.video} options={norm(2)} onChange={(video) => onChange({ ...s, video })} disabled={!s.v} />)}
+      {chip(s.a, `${t('Audio')} 1 + 2`, (a) => onChange({ ...s, a }), <Dropdown value={s.audio} options={norm(3)} onChange={(audio) => onChange({ ...s, audio })} disabled={!s.a} />)}
+      {chip(s.anc, 'ANC', (anc) => onChange({ ...s, anc }))}
+    </div>
+  );
+}
+
+/** Changer les essences d'un flux (celles retirées perdent leurs saisies à la main). */
+function EssDialog({ e, f, onClose, onDone }: { e: Emitter; f: Flow; onClose: () => void; onDone: () => void }) {
+  const [s, setS] = useState(() => essSelOf(f));
+  const [busy, setBusy] = useState(false);
+  const b = essBody(s);
+  const same = JSON.stringify(b) === JSON.stringify(essBody(essSelOf(f)));
+  const save = async () => {
+    if (busy || same || !essAny(s)) return;
+    setBusy(true);
+    try {
+      await api('PUT', `/api/multicast/emitters/${encodeURIComponent(e.device)}/flows/${f.n}`, { ess: [b.video, b.audio, b.anc] });
+      onDone();
+    } catch (err) {
+      toast(friendly(err), 'error');
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title={
+        <span className="nw-mh">
+          <span>{f.name || `${t('Flow')} ${f.n}`}</span>
+          <span className="nw-tag nw-mono">{e.name}</span>
+        </span>
+      }
+      onClose={onClose}
+      onSubmit={() => void save()}
+      footer={
+        <>
+          <span className="nw-sp" />
+          <button type="button" className="st-btn" onClick={onClose}>
+            {t('Cancel')}
+          </button>
+          <button type="submit" className="st-btn primary" disabled={busy || same || !essAny(s)}>
+            {t('Save')}
+          </button>
+        </>
+      }
+    >
+      <EssPick s={s} onChange={setS} />
+    </Modal>
+  );
+}
+
+/** Ajouter des flux à l'émetteur, avec les essences choisies, aux premiers numéros libres ;
+ * l'aperçu de leurs adresses. */
 function FlowDialog({ e, onClose, onDone }: { e: Emitter; onClose: () => void; onDone: () => void }) {
-  const [video, setVideo] = useState('20');
-  const [audio, setAudio] = useState('30');
+  const [s, setS] = useState<EssSel>({ v: true, video: '20', a: true, audio: '30', anc: true });
   const [count, setCount] = useState('1');
   const [name, setName] = useState('');
   const n = Math.max(1, Math.min(500, Number(count) || 1));
-  const q = `device=${encodeURIComponent(e.device)}&count=${n}&video=${video}&audio=${audio}`;
-  const [p] = usePoll<Preview>(`/api/multicast/preview?${q}`, 60_000);
+  const b = essBody(s);
+  const q = `device=${encodeURIComponent(e.device)}&count=${n}&video=${b.video}&audio=${b.audio}&anc=${b.anc}`;
+  const [p] = usePoll<Preview>(essAny(s) ? `/api/multicast/preview?${q}` : null, 60_000);
   const [busy, setBusy] = useState(false);
-  const blocked = !p || !!p.error || p.clash.length > 0;
+  const blocked = !essAny(s) || !p || !!p.error || p.clash.length > 0;
   const add = async () => {
     if (blocked || busy) return;
     setBusy(true);
     try {
-      await api('POST', '/api/multicast/flows', { device: e.device, count: n, video: Number(video), audio: Number(audio), name });
+      await api('POST', '/api/multicast/flows', { device: e.device, count: n, ...b, name });
       onDone();
     } catch (err) {
       toast(friendly(err), 'error');
@@ -544,8 +648,7 @@ function FlowDialog({ e, onClose, onDone }: { e: Emitter; onClose: () => void; o
   if (p?.error) msgs.push(['bad', t('ID {id} out of 1-254', { id: p.error.id })]);
   else if (p && p.clash.length) msgs.push(['bad', t('ID {id} already taken', { id: p.clash.join(', ') })]);
   if (p && !p.error && p.reserve) msgs.push(['warn', t('Reserves IDs {a}–{b}', { a: p.reserve[0], b: p.reserve[1] })]);
-  const keys = ESS_KEYS;
-  const norm = (k: number) => NORMS[k].map((x) => ({ value: String(x), label: `2110-${x} · ${t(PART_NAME[x] ?? '')}` }));
+  const keys = essKeys(s);
   return (
     <Modal
       wide
@@ -577,17 +680,8 @@ function FlowDialog({ e, onClose, onDone }: { e: Emitter; onClose: () => void; o
           <input className="nw-mono" type="number" min={1} max={500} value={count} onChange={(ev) => setCount(ev.target.value)} />
         </Field>
       </div>
-      <div className="nw-chips">
-        <div className="nw-chip">
-          <b>{t('Video')}</b>
-          <Dropdown value={video} options={norm(2)} onChange={setVideo} />
-        </div>
-        <div className="nw-chip">
-          <b>{t('Audio')} 1 + 2</b>
-          <Dropdown value={audio} options={norm(3)} onChange={setAudio} />
-        </div>
-      </div>
-      {p && p.flows.length > 0 && (
+      <EssPick s={s} onChange={setS} />
+      {essAny(s) && p && p.flows.length > 0 && (
         <div className="nw-prev">
           <table className="nw-plan nw-fixed" style={{ width: planWidth(keys) }}>
             <PlanCols keys={keys} />

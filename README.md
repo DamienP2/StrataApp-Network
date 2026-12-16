@@ -47,8 +47,9 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   serveur sur ce réseau) puis le NetBIOS (node status, UDP 137). Sans root ; questions en
   parallèle limitées, délai < 1 s, réponses gardées 30 min (10 min sans nom). Le registre NMOS
   n'est pas utilisé : le Core ne l'expose pas aux plugins.
-- **Tableau** : un groupe « Adresses IP », une sous-colonne par plage (plusieurs IP l'une sous
-  l'autre), en premier par défaut ; le groupe se déplace d'un bloc, ses sous-colonnes entre elles.
+- **Tableau** : toute la largeur de la page (noms, types, ports et étiquettes passent à la ligne
+  pour tenir ; un défilement en dernier recours). Un groupe « Adresses IP », une sous-colonne par
+  plage (plusieurs IP l'une sous l'autre), en premier par défaut ; le groupe se déplace d'un bloc, ses sous-colonnes entre elles.
   Colonnes déplaçables (glisser l'en-tête) et triables (clic ; une sous-colonne IP sur sa première
   IP, en ordre numérique) ; ordre et tri gardés dans le navigateur, par utilisateur, quel que soit
   le nombre de plages (l'ordre des plages par CIDR : une nouvelle à la fin, une disparue oubliée ;
@@ -136,9 +137,9 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   le réseau multicast A ou B (placement, écarts multicast) ; le rouge et le bleu sont réservés au
   multicast 239.x.
 - **Multicast** : le plan ST 2110 par émetteur, par flux comme dans le Core : chaque flux a une
-  vidéo (2110-20 ou -22), Audio 1 et Audio 2 (2110-30 ou -31) et l'ANC (2110-40), toujours là
-  (migration 0.5.2 : l'ANC de chaque flux qui a une vidéo, sauf si une donnée 2110-41 ou -43 tient
-  son F). Une ligne par flux : Flux, Nom (étroit, « … », en entier en infobulle), puis une colonne
+  vidéo (2110-20 ou -22), Audio 1 et Audio 2 (2110-30 ou -31) et l'ANC (2110-40), au choix (au
+  moins une ; migration 0.5.2 : l'ANC de chaque flux qui a une vidéo, sauf si une donnée 2110-41 ou
+  -43 tient son F). Une ligne par flux : Flux, Nom (étroit, « … », en entier en infobulle), puis une colonne
   par essence, l'adresse A et son port (`239.21.23.1:20000`) au-dessus de l'adresse B : le plan
   complet tient sans défilement à 1280 px, ou à côté d'un panneau de 700 px. Une norme autre que
   celle par défaut en petit après l'adresse A ; norme,
@@ -151,9 +152,11 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   convention partout (contrôles, doublons, écarts vus sur les switchs, CSV) et ne bouge pas quand
   l'ID ou la convention change. « Convention » (s'il y a des saisies ; un flux par son menu) remet
   adresses et ports selon la convention, après confirmation ; refusé si une adresse de la
-  convention est prise. Le menu d'un flux le renomme, le supprime (son numéro est repris par le
-  prochain flux ajouté). « + Flux » : un nombre, un nom (« Nom 1 », « Nom 2 »… pour plusieurs), la
-  norme vidéo et audio, avec aperçu des adresses. Un ajout ou un nouvel ID qui prendrait une
+  convention est prise. Le menu d'un flux le renomme, change ses essences (celles retirées perdent leurs saisies ; une
+  essence ajoutée prend l'adresse de la convention, refusée si elle est prise), le supprime (son numéro est repris par le
+  prochain flux ajouté). « + Flux » : un nombre, un nom (« Nom 1 », « Nom 2 »… pour plusieurs), les
+  essences cochées (Vidéo, Audio 1 + 2, ANC ; toutes d'office) et leur norme, avec aperçu des
+  adresses des seules essences choisies. Un ajout ou un nouvel ID qui prendrait une
   adresse déjà au plan est refusé. Les
   données 2110-41 et -43 restent hors des flux (un tableau « Données »). Les contrôles, l'export
   CSV (une ligne par essence) et les écarts (groupes vus sur les switchs hors convention ou hors

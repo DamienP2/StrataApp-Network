@@ -1270,14 +1270,15 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     })))
 }
 
-/// Des flux à ajouter : leur nombre, la norme de la vidéo et des deux audios, leur nom (l'ANC
-/// toujours).
+/// Des flux à ajouter : leur nombre, la norme de la vidéo et des deux audios (0 : sans), l'ANC,
+/// leur nom.
 #[derive(Deserialize, Clone)]
 #[serde(default)]
 struct NewFlows {
     count: u32,
     video: u8,
     audio: u8,
+    anc: bool,
     /// Tel quel pour un flux, « Nom 1 », « Nom 2 »… pour plusieurs.
     name: String,
 }
@@ -1288,6 +1289,7 @@ impl Default for NewFlows {
             count: 1,
             video: 20,
             audio: 30,
+            anc: true,
             name: String::new(),
         }
     }
@@ -1300,12 +1302,8 @@ impl NewFlows {
     /// Les flux complets à ajouter à `e`, aux premiers numéros libres (ceux des flux supprimés
     /// d'abord).
     fn flows(&self, e: &multicast::Emitter) -> Result<Vec<multicast::Flow>, String> {
-        if !matches!(self.video, 20 | 22) {
-            return Err(format!("no video in ST 2110-{}", self.video));
-        }
-        if !matches!(self.audio, 30 | 31) {
-            return Err(format!("no audio in ST 2110-{}", self.audio));
-        }
+        let mut one = multicast::Flow::default();
+        one.set_essences(self.video, self.audio, self.anc)?;
         let count = self.count.clamp(1, MAX_NEW);
         let name = self.name.trim();
         Ok(e.free_ns(count)
@@ -1317,7 +1315,11 @@ impl NewFlows {
                     (x, 1) => x.to_string(),
                     (x, _) => format!("{x} {}", k + 1),
                 };
-                multicast::Flow::full(n, &name, self.video, self.audio, true)
+                multicast::Flow {
+                    n,
+                    name,
+                    ..one.clone()
+                }
             })
             .collect())
     }
@@ -1495,6 +1497,7 @@ struct PreviewQ {
     count: u32,
     video: u8,
     audio: u8,
+    anc: bool,
 }
 
 impl Default for PreviewQ {
@@ -1505,6 +1508,7 @@ impl Default for PreviewQ {
             count: d.count,
             video: d.video,
             audio: d.audio,
+            anc: d.anc,
         }
     }
 }
@@ -1521,6 +1525,7 @@ async fn preview(
         count: q.count,
         video: q.video,
         audio: q.audio,
+        anc: q.anc,
         name: String::new(),
     };
     let core = s.core_emitter(&inv);
@@ -1576,6 +1581,30 @@ async fn add_flows(
 struct FlowEdit {
     /// "" : sans nom ; absent : inchangé.
     name: Option<String>,
+    /// Ses essences : la norme de la vidéo et des audios (0 : sans), l'ANC ; absentes : inchangées.
+    ess: Option<(u8, u8, bool)>,
+}
+
+/// Change les essences d'un flux, si les adresses des essences ajoutées tiennent dans le plan.
+fn set_ess(
+    c: &multicast::Conv,
+    inv: &mut Inventory,
+    core: CoreEm,
+    device: &str,
+    n: u32,
+    (video, audio, anc): (u8, u8, bool),
+) -> ApiResult<()> {
+    let mut e = emitter_in(inv, core, device)?;
+    e.flows
+        .iter_mut()
+        .find(|f| f.n == n)
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no flow {n}")))?
+        .set_essences(video, audio, anc)
+        .map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+    plan_fits(c, inv, core, &e)?;
+    let d = inv.devices.iter_mut().find(|x| x.id == device).unwrap();
+    d.mcast = e.flows;
+    Ok(())
 }
 
 /// Renomme un flux.
@@ -1799,10 +1828,15 @@ async fn put_flow(
     Json(b): Json<FlowEdit>,
 ) -> ApiResult<Json<Value>> {
     manage(&s, &me)?;
+    let c = s.convention();
     {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
-        not_core(s.core_emitter(&inv).as_ref(), &device)?;
+        let core = s.core_emitter(&inv);
+        not_core(core.as_ref(), &device)?;
+        if let Some(x) = b.ess {
+            set_ess(&c, &mut inv, core.as_ref(), &device, n, x)?;
+        }
         let d = inv
             .devices
             .iter_mut()
@@ -2184,6 +2218,37 @@ mod tests {
     }
 
     #[test]
+    fn flow_essences_chosen() {
+        let c = Conv::default();
+        let mut inv = inv();
+        // Les essences choisies : sans vidéo, puis sans rien (refusé).
+        let only = NewFlows {
+            video: 0,
+            anc: false,
+            ..new(1, "Son")
+        };
+        add_to(&c, &mut inv, None, "cam", &only).unwrap();
+        let f = inv.devices[1].mcast.last().unwrap().clone();
+        assert_eq!((f.video, f.audio, f.anc), (None, [Some(30), Some(30)], false));
+        let none = NewFlows {
+            audio: 0,
+            ..only.clone()
+        };
+        assert!(add_to(&c, &mut inv, None, "cam", &none).is_err());
+        // Changées après coup : la vidéo ajoutée, l'audio retiré avec sa saisie à la main.
+        let m = multicast::Manual {
+            port: Some(5004),
+            ..Default::default()
+        };
+        inv.devices[1].mcast.last_mut().unwrap().manual.insert(multicast::Slot::Audio1, m);
+        set_ess(&c, &mut inv, None, "cam", f.n, (22, 0, true)).unwrap();
+        let g = inv.devices[1].mcast.last().unwrap();
+        assert_eq!((g.video, g.audio, g.anc, g.manual.len()), (Some(22), [None, None], true, 0));
+        assert!(set_ess(&c, &mut inv, None, "cam", f.n, (0, 0, false)).is_err());
+        assert!(set_ess(&c, &mut inv, None, "cam", f.n, (21, 30, true)).is_err());
+    }
+
+    #[test]
     fn flows_added_renamed_and_deleted() {
         let c = Conv::default();
         let mut inv = inv();
@@ -2197,6 +2262,7 @@ mod tests {
             1,
             FlowEdit {
                 name: Some(" Large ".into()),
+                ..FlowEdit::default()
             },
         )
         .unwrap();
