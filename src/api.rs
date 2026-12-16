@@ -639,8 +639,9 @@ async fn dhcp(
 fn ptp_view(st: &SwState) -> Value {
     let slave = st.ptp.ports.iter().any(|(_, s)| s == "Slave");
     let locked = slave && st.ptp.offset_ns.is_some_and(|o| o.abs() < 1000.0);
-    json!({ "clock": st.ptp.clock, "domain": st.ptp.domain, "grandmaster": st.ptp.grandmaster, "slave": slave, "locked": locked,
-            "offset": st.ptp.offset_ns, "delay": st.ptp.delay_ns, "ports": st.ptp.ports.len() })
+    json!({ "status": st.ptp.status, "clock": st.ptp.clock, "domain": st.ptp.domain, "grandmaster": st.ptp.grandmaster, "slave": slave, "locked": locked,
+            "offset": st.ptp.offset_ns, "delay": st.ptp.delay_ns, "ports": st.ptp.ports.len(),
+            "unread": st.unread.iter().filter(|(c, _)| c.starts_with("show ptp")).map(|(c, w)| format!("{c}: {w}")).collect::<Vec<_>>() })
 }
 
 fn switch_view(def: &SwitchDef, st: Option<&SwState>, has_secret: bool) -> Value {

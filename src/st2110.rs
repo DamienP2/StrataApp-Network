@@ -190,7 +190,9 @@ pub fn checks(st: &SwState, side: Side, cfg: Option<&Conf>, peers: &[Peer]) -> V
     // PTP : calé sur le grandmaster, corrections sous 500 ns, ports dans un état stable.
     let ptp = &st.ptp;
     let slave = ptp.ports.iter().any(|(_, s)| s == "Slave");
-    out.push(if ptp.ports.is_empty() {
+    // Un port listé « Disabled » n'a pas PTP.
+    let on = |p: &str| ptp.ports.iter().any(|(x, s)| x == p && s != "Disabled");
+    out.push(if !ptp.ports.iter().any(|(x, _)| on(x)) {
         check("ptp-off", "bad", vec![], "show ptp brief")
     } else if !slave {
         check("ptp-lock", "bad", vec![], "show ptp parent")
@@ -204,14 +206,14 @@ pub fn checks(st: &SwState, side: Side, cfg: Option<&Conf>, peers: &[Peer]) -> V
     let odd: Vec<String> = ptp
         .ports
         .iter()
-        .filter(|(p, s)| !matches!(s.as_str(), "Master" | "Slave" | "Passive") && up.iter().any(|x| &x.name == p))
+        .filter(|(p, s)| !matches!(s.as_str(), "Master" | "Slave" | "Passive" | "Disabled") && up.iter().any(|x| &x.name == p))
         .map(|(p, s)| format!("{p} {s}"))
         .collect();
     out.push(check("ptp-ports", if odd.is_empty() { "ok" } else { "warn" }, sorted(odd), "show ptp brief"));
     // Les ports qui portent des flux sans PTP.
     let no_ptp: Vec<String> = up
         .iter()
-        .filter(|p| p.groups > 0 && !ptp.ports.iter().any(|(x, _)| x == &p.name))
+        .filter(|p| p.groups > 0 && !on(&p.name))
         .map(|p| p.name.clone())
         .collect();
     if !no_ptp.is_empty() {

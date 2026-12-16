@@ -9,7 +9,7 @@ import { Faceplate } from './Faceplate';
 import { usePoll } from './poll';
 import { ESS_LABEL } from './plan';
 import { SECTIONS, configSections, filterBlocks, portRanges } from './swconfig';
-import type { McastGroup, Me, Port, PortCfg, PortDetail, Role, Side, SwEvent, SwitchFull, SwitchSum } from './types';
+import type { McastGroup, Me, Port, PortCfg, PortDetail, PtpView, Role, Side, SwEvent, SwitchFull, SwitchSum } from './types';
 import { BottomTabs, Dot, Kpi, NetDot, SwitchIcon, clock, gbps, speedText, uptime } from './ui';
 import { St2110 } from './St2110';
 
@@ -68,7 +68,7 @@ export function Switches({ me, focus }: { me: Me; focus?: string }) {
     refreshSw();
   };
   return (
-    <section className="nw-page two">
+    <section className="nw-page side">
       <div className="nw-split" style={{ gridTemplateColumns: '280px 1fr' }}>
         <div className="nw-list">
           <div className="nw-listh">
@@ -89,26 +89,28 @@ export function Switches({ me, focus }: { me: Me; focus?: string }) {
             </div>
           ))}
         </div>
-        <div className="nw-right">
-          {!current ? (
-            list && <Empty icon={SwitchIcon} text={t('No switch')} />
-          ) : (
-            <SwitchView s={full ?? { ...current, ports: [], mcast: [], log: [], ptpPorts: [] }} tab={tab} me={me} port={port} onPort={setPort} onEdit={() => setEdit(current)} onConfig={() => setConfig(true)} />
-          )}
+        <div className="nw-col">
+          <div className="nw-right">
+            {!current ? (
+              list && <Empty icon={SwitchIcon} text={t('No switch')} />
+            ) : (
+              <SwitchView s={full ?? { ...current, ports: [], mcast: [], log: [], ptpPorts: [] }} tab={tab} me={me} port={port} onPort={setPort} onEdit={() => setEdit(current)} onConfig={() => setConfig(true)} />
+            )}
+          </div>
+          <BottomTabs<Tab>
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              { value: 'ports', label: t('Ports'), count: full?.ports.filter((p) => p.state !== 'down').length },
+              { value: 'mc', label: 'Multicast', count: full?.mcast.length },
+              { value: 'vlan', label: 'VLAN', count: full?.vlans?.length || undefined },
+              { value: 'ptp', label: 'PTP' },
+              ...(full?.st2110 ? [{ value: '2110' as Tab, label: '2110' }] : []),
+              { value: 'log', label: t('Log') },
+            ]}
+          />
         </div>
       </div>
-      <BottomTabs<Tab>
-        value={tab}
-        onChange={setTab}
-        tabs={[
-          { value: 'ports', label: t('Ports'), count: full?.ports.filter((p) => p.state !== 'down').length },
-          { value: 'mc', label: 'Multicast', count: full?.mcast.length },
-          { value: 'vlan', label: 'VLAN', count: full?.vlans?.length || undefined },
-          { value: 'ptp', label: 'PTP' },
-          ...(full?.st2110 ? [{ value: '2110' as Tab, label: '2110' }] : []),
-          { value: 'log', label: t('Log') },
-        ]}
-      />
       {edit && (
         <SwitchDialog
           s={edit === 'new' ? null : edit}
@@ -144,7 +146,7 @@ function SwitchView({
   onConfig: () => void;
 }) {
   const ptp = s.ptp;
-  const ptpText = ptp.clock ? `${ptp.clock}${ptp.slave ? ` · ${ptp.locked ? t('locked') : t('unlocked')}` : ''}` : '—';
+  const ptpText = ptp.status === 'off' ? t('PTP disabled') : ptp.status === 'unread' ? t('Unreadable') : ptp.clock ? `${ptp.clock}${ptp.slave ? ` · ${ptp.locked ? t('locked') : t('unlocked')}` : ''}` : '—';
   let body = null;
   if (tab === 'ports')
     body = (
@@ -187,7 +189,9 @@ function SwitchView({
                   </td>
                   <td className={`nw-mono ${p.recent > 0 ? 'nw-bad-text' : ''}`}>{p.errors || <span className="nw-muted">0</span>}</td>
                   <td className="nw-mono">{p.groups}</td>
-                  <td>{p.ptp ? <span className="nw-tag">{p.ptp.toUpperCase()}</span> : <span className="nw-muted">—</span>}</td>
+                  <td>
+                    <PtpCell state={p.ptp} ptp={ptp} />
+                  </td>
                 </tr>
               );
             })}
@@ -248,35 +252,43 @@ function SwitchView({
   if (tab === 'ptp') {
     const dev = (name: string) => s.ports.find((p) => p.name === name)?.device ?? '';
     body = (
-      <table>
-        <thead>
-          <tr>
-            <th>Port</th>
-            <th>{t('Device')}</th>
-            <th>{t('State')}</th>
-            <th>Offset</th>
-            <th>{t('Delay')}</th>
-            <th>{t('Domain')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {s.ptpPorts.map(([name, state]) => {
-            const slave = state.toLowerCase() === 'slave';
-            return (
-              <tr key={name}>
-                <td className="nw-mono">{name}</td>
-                <td>{dev(name)}</td>
-                <td>
-                  <span className="nw-tag">{state.toUpperCase()}</span>
-                </td>
-                <td className="nw-mono">{slave && ptp.offset !== null ? `${ptp.offset} ns` : '—'}</td>
-                <td className="nw-mono">{slave && ptp.delay !== null ? `${ptp.delay} ns` : '—'}</td>
-                <td className="nw-mono">{ptp.domain ?? '—'}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <>
+        {ptp.status !== 'on' && ptp.status !== '' && (
+          <div className="nw-line" title={ptp.unread.join('\n') || undefined}>
+            <Dot tone={ptp.status === 'off' ? undefined : 'warn'} />
+            {ptp.status === 'off' ? t('PTP disabled on this switch') : `${t('Unreadable')} · ${ptp.unread[0] ?? ''}`}
+          </div>
+        )}
+        <table>
+          <thead>
+            <tr>
+              <th>Port</th>
+              <th>{t('Device')}</th>
+              <th>{t('State')}</th>
+              <th>Offset</th>
+              <th>{t('Delay')}</th>
+              <th>{t('Domain')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {s.ptpPorts.map(([name, state]) => {
+              const slave = state.toLowerCase() === 'slave';
+              return (
+                <tr key={name}>
+                  <td className="nw-mono">{name}</td>
+                  <td>{dev(name)}</td>
+                  <td>
+                    <PtpCell state={state} ptp={ptp} />
+                  </td>
+                  <td className="nw-mono">{slave && ptp.offset !== null ? `${ptp.offset} ns` : '—'}</td>
+                  <td className="nw-mono">{slave && ptp.delay !== null ? `${ptp.delay} ns` : '—'}</td>
+                  <td className="nw-mono">{ptp.domain ?? '—'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </>
     );
   }
   if (tab === 'log')
@@ -344,6 +356,21 @@ function SwitchView({
       {body && <div className="nw-card">{body}</div>}
     </>
   );
+}
+
+/** L'état PTP d'un port : son état, « Désactivé » (port listé mais coupé), « — » (pas de PTP sur
+ *  le port), « PTP désactivé » (pas de `feature ptp` sur le switch), « ? » (réponse illisible). */
+function PtpCell({ state, ptp }: { state: string; ptp: PtpView }) {
+  if (ptp.status === 'off') return <span className="nw-muted">{t('PTP disabled')}</span>;
+  if (ptp.status === 'unread' && !state)
+    return (
+      <span className="nw-muted" title={ptp.unread.join('\n')}>
+        ?
+      </span>
+    );
+  if (!state) return <span className="nw-muted">—</span>;
+  if (state === 'Disabled') return <span className="nw-tag nw-off">{t('PTP port disabled').toUpperCase()}</span>;
+  return <span className={`nw-tag ${state === 'Faulty' ? 'bad' : ['Listening', 'Uncalibrated', 'Pre-master'].includes(state) ? 'warn' : ''}`}>{state.toUpperCase()}</span>;
 }
 
 /** Un texte avec `q` surligné (sans casse). */

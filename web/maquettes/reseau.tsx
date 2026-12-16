@@ -6,15 +6,20 @@
 // docs/maquettes/capture-reseau.mjs ; construite par docs/maquettes/build-reseau.mjs en un seul
 // fichier : docs/maquettes/reseau.html. Les plages y sont nommées (Média A et B en ST 2110, une plage
 // « PTZ Plateau » créée à la main) ; les plages, un nouvel émetteur et le plan se modifient ici.
+// PROPOSITIONS (proposition/, à valider avant l'appli) : le plan multicast sans défilement
+// horizontal (deux variantes, sélecteur en bas à droite) et l'onglet PTP d'un switch (suivi du
+// signal). vite.config.ts y fait pointer les pages Multicast et Switchs de l'appli.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@strata/ui/styles.css';
 import '../src/network.css';
+import './proposition/mq.css';
 import { ContextMenuHost, DialogHost, Toasts, addTranslations, installEscape, installTooltips } from '@strata/ui';
 import { fr } from '../src/fr';
 import { App } from '../src/App';
 import type { Convention, Device, Devices, Emitter, Ess, Faceplate, Flow, IpRange, Mcast, SwitchFull, SwitchSum } from '../src/types';
 import { rangeSpan } from '../src/devfilter';
+import { ptpDetail } from './proposition/ptpdata';
 import captured from './reseau-data.json';
 import faces from './reseau-faces.json';
 
@@ -38,7 +43,7 @@ function other(id: string, name: string, model: string, host: string, rename: (p
   const ren = (l: string[]) => l.map(rename).filter((x): x is string => !!x);
   const ports = leaf.ports.flatMap((p) => {
     const n = rename(p.name);
-    return n ? [{ ...p, name: n, speed: Math.min(p.speed, speed(p.name)) }] : [];
+    return n ? [{ ...p, name: n, ptp: '', speed: Math.min(p.speed, speed(p.name)) }] : [];
   });
   const vlans = (leaf.vlans ?? []).map((v) => ({ ...v, untagged: ren(v.untagged), tagged: ren(v.tagged) }));
   for (const p of leaf.ports) {
@@ -46,7 +51,7 @@ function other(id: string, name: string, model: string, host: string, rename: (p
     const n = rename(p.name);
     if (d && n) db[`/api/switches/${id}/port?name=${n}`] = d;
   }
-  const full: SwitchFull = { ...leaf, id, name, model, host, os: '', hostname: name, role: 'access', net: 'g', st2110: false, ports, vlans, faceplate: face, mcast: [], log: [], ptpPorts: [], active: ports.filter((p) => p.up).length, total: ports.length };
+  const full: SwitchFull = { ...leaf, ptp: { ...leaf.ptp, status: '', unread: [] }, id, name, model, host, os: '', hostname: name, role: 'access', net: 'g', st2110: false, ports, vlans, faceplate: face, mcast: [], log: [], ptpPorts: [], active: ports.filter((p) => p.up).length, total: ports.length };
   const { ports: _p, mcast: _m, log: _l, ptpPorts: _t, vlans: _v, faceplate: _f, st2110: _s, ...sum } = full;
   return [sum as SwitchSum, full];
 }
@@ -255,6 +260,13 @@ function route(method: string, url: URL, body: Json): unknown {
       const e = emitter(q.get('device') ?? '');
       const count = Number(q.get('count')) || 1;
       return { count, flows: newFlows(e, Math.min(count, 8), Number(q.get('video')), Number(q.get('audio')), ''), error: null, clash: [], reserve: null };
+    }
+    // Proposition : l'onglet PTP (proposition/Ptp.tsx).
+    const pm = /^\/api\/switches\/([^/]+)\/ptp$/.exec(p);
+    if (pm) {
+      const sw = db[`/api/switches/${pm[1]}`] as SwitchFull | undefined;
+      if (!sw) throw new Refused(404, 'no such switch');
+      return ptpDetail(pm[1], sw, list.switches, (id) => db[`/api/switches/${id}`] as SwitchFull | undefined);
     }
     const key = p + decodeURIComponent(url.search);
     if (key in db) return db[key];

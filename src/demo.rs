@@ -1058,13 +1058,22 @@ impl World {
             "show interface counters errors" => self.errors(sw),
             "show ip igmp snooping groups" => self.igmp(sw),
             "show ip mroute" => self.mroute(sw),
+            // Sans `feature ptp` (le switch de gestion), NX-OS refuse les commandes `show ptp`.
+            c if c.starts_with("show ptp") && sw.net == N::G => {
+                return Err("% Invalid command at '^' marker.".into())
+            }
             "show ptp brief" => self.ptp_brief(sw),
+            // Les champs de NX-OS 10.x (`show ptp clock | json`, `show ptp parent | json`).
             "show ptp clock" => {
-                json!({"clock-id": format!("00:3a:9c:ff:fe:21:{}", &sw.host[7..].replace('.', "")), "clock-type": "Boundary clock", "domain": "127",
-                "offset-from-master": format!("{}", (-8.0 + 3.0 * (self.secs() / 7.0).sin()).round()), "mean-path-delay": "412"})
+                json!({"clock-id": format!("00:3a:9c:ff:fe:21:{}", &sw.host[7..].replace('.', "")), "domain-id": "127", "num-ports": "15",
+                "priority1": if sw.role == Role::Spine { "100" } else { "128" }, "priority2": "128", "class": "248", "accuracy": "254",
+                "offset-from-master": format!("{}", (-8.0 + 3.0 * (self.secs() / 7.0).sin()).round()), "mean-path-delay-to-master": "412",
+                "steps-removed": if sw.role == Role::Spine { "1" } else { "2" }, "device-type": "bc", "encap": "l3", "clock-state": "Locked"})
             }
             "show ptp parent" => {
-                json!({"gm-clock-id": "ec:46:70:ff:fe:00:1a:2b", "parent-clock-id": "ec:46:70:ff:fe:00:1a:2b"})
+                json!({"clock-id": if sw.role == Role::Spine { "ec:46:70:ff:fe:00:1a:2b" } else { "00:3a:9c:ff:fe:21:00:01" }, "port-num": "1",
+                "gm-id": "ec:46:70:ff:fe:00:1a:2b", "gm-class": "6", "gm-accuracy": "33", "gm-scaled-log-variance": "20061",
+                "gm-priority1": "128", "gm-priority2": "128", "obs-parent-offset": "N/A", "obs-parent-clk-phase-chg": "N/A"})
             }
             "show lldp neighbors detail" => self.lldp(sw),
             "show ip dhcp snooping binding" => self.snooping(sw),
@@ -1297,7 +1306,9 @@ impl World {
             sw.hostname, sw.hostname
         );
         for f in ["ssh", "lldp", "ptp", "interface-vlan"] {
-            c.push_str(&format!("feature {f}\n"));
+            if f != "ptp" || sw.net != N::G {
+                c.push_str(&format!("feature {f}\n"));
+            }
         }
         if sw.net != N::G {
             c.push_str("feature pim\n");
@@ -1309,11 +1320,13 @@ impl World {
         c.push_str("ip domain-lookup\nip domain-name regie.local\nip name-server 10.0.0.1 use-vrf management\n");
         c.push_str("snmp-server user admin network-admin auth md5 0x7b1d6f0c0a8e44b2d3c1f09e5a6b7c8d priv 0x2e9f4a1b7c3d5e6f8091a2b3c4d5e6f7 localizedkey\n");
         c.push_str("snmp-server community strata-ro group network-operator\n\n");
-        c.push_str(&format!(
-            "ptp source {}\nptp domain 127\nptp priority1 {}\nptp priority2 128\n\n",
-            sw.host,
-            if sw.role == Role::Spine { 100 } else { 128 }
-        ));
+        if sw.net != N::G {
+            c.push_str(&format!(
+                "ptp source {}\nptp domain 127\nptp priority1 {}\nptp priority2 128\n\n",
+                sw.host,
+                if sw.role == Role::Spine { 100 } else { 128 }
+            ));
+        }
         if sw.net != N::G {
             c.push_str("ip pim ssm range 232.0.0.0/8\nip igmp snooping\n\n");
         }
@@ -1450,23 +1463,25 @@ impl World {
         json!({"TABLE_vrf": {"ROW_vrf": {"vrf-name": "default", "TABLE_one_route": {"ROW_one_route": rows}}}})
     }
 
+    /// `show ptp brief | json` comme NX-OS 9.3 et 10.x : `ptp-ifindex` (« Eth1/1 ») et l'état en
+    /// minuscules ; les ports d'informatique (postes, stockage, imprimantes) sans PTP, un port PTP
+    /// désactivé.
     fn ptp_brief(&self, sw: &Sw) -> Value {
-        if sw.net == N::G {
-            return json!({});
-        }
         let rows: Vec<Value> = (0..sw.ports as usize)
             .filter(|i| !matches!(sw.plugs[*i], Plug::None) && self.port(sw, *i).0)
+            .filter(|i| !matches!(sw.plugs[*i], Plug::Dev(d, _) if ["pc", "nas", "prt"].contains(&DEVICES[d].kind)))
             .map(|i| {
                 let st = match (&sw.plugs[i], sw.role) {
-                    (Plug::Sw(..), Role::Leaf) if i == 48 => "Slave",
-                    (Plug::Sw(..), Role::Leaf) => "Passive",
-                    (Plug::Dev(d, _), Role::Spine) if DEVICES[*d].kind == "clk" => "Slave",
-                    _ => "Master",
+                    (Plug::Sw(..), Role::Leaf) if i == 48 => "slave",
+                    (Plug::Sw(..), Role::Leaf) => "passive",
+                    (Plug::Dev(d, _), Role::Spine) if DEVICES[*d].kind == "clk" => "slave",
+                    (Plug::Dev(..), Role::Leaf) if i == 6 => "disabled",
+                    _ => "master",
                 };
-                json!({"ptp-ifname": format!("Ethernet1/{}", i + 1), "state": st})
+                json!({"ptp-ifindex": format!("Eth1/{}", i + 1), "state": st})
             })
             .collect();
-        json!({"TABLE_ptp": {"ROW_ptp": rows}})
+        json!({"gptp-flag": "0", "TABLE_ptp": {"ROW_ptp": rows}, "ptp-end": "PTP-END"})
     }
 
     fn lldp(&self, sw: &Sw) -> Value {
@@ -1580,6 +1595,17 @@ mod tests {
         assert_eq!(st.ports[0].desc, "STRATA_STRATA_01");
         assert!(st.ports[0].up && st.ports[0].ptp == "Master");
         assert_eq!(st.ports[48].ptp, "Slave");
+        assert_eq!((st.ptp.status.as_str(), st.ptp.gm_class.as_str()), ("on", "6"));
+        // Le switch de gestion n'a pas PTP : refusé, dit, pas illisible.
+        let mut mg_out = HashMap::new();
+        for c in crate::nxos::COMMANDS {
+            let r = w.run("gestion", &format!("{c} | json"));
+            mg_out.insert(c, r.map(|t| json_of(&t).unwrap_or(Value::String(t))).unwrap_or_else(Value::String));
+        }
+        let mg = assemble(&mg_out, &SwState::default(), 1000);
+        assert_eq!(mg.ptp.status, "off");
+        assert!(mg.ports.iter().all(|p| p.ptp.is_empty()));
+        assert!(mg.unread["show ptp brief"].starts_with("% Invalid command"));
         assert!(st
             .groups
             .iter()

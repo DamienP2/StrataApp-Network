@@ -375,4 +375,9 @@ export const fr: Record<string, string> = {
   'The Core ID is out of the device IDs': "L'ID du Core est hors des ID des équipements",
   'administrators only': 'réservé aux administrateurs',
   'ID {id} already taken by {who}': 'ID {id} déjà pris par {who}',
+  // PTP par port
+  'PTP disabled': 'PTP désactivé',
+  'PTP port disabled': 'Désactivé',
+  Unreadable: 'Illisible',
+  'PTP disabled on this switch': 'PTP désactivé sur ce switch',
 };

@@ -1,0 +1,9 @@
+{
+  "TABLE_ptp": {
+    "ROW_ptp": {
+      "ptp-ifindex": ["Eth1/41", "Eth1/42", "Eth1/43"],
+      "state": ["slave", "passive", "pre_master"]
+    }
+  },
+  "ptp-end": "PTP-END"
+}

@@ -217,6 +217,9 @@ pub struct SwState {
     pub mem: Option<f64>,
     pub temp: Option<f64>,
     pub log: VecDeque<Event>,
+    /// Les commandes dont la réponse n'a pas pu être lue (la commande, la raison) : refusées, pas
+    /// en JSON, ou des lignes au format inconnu. Notées dans le journal du service.
+    pub unread: BTreeMap<String, String>,
     /// Les débits de chaque port (instant, entrée, sortie), la dernière heure.
     #[serde(skip)]
     pub hist: HashMap<String, VecDeque<(u64, u64, u64)>>,
@@ -306,8 +309,12 @@ pub fn assemble(out: &HashMap<&str, Value>, prev: &SwState, now: u64) -> SwState
         .collect();
     let mut groups = nxos::groups(get("show ip igmp snooping groups"));
     nxos::merge_routes(&mut groups, nxos::groups(get("show ip mroute")));
-    let ptp_ports: HashMap<String, String> =
-        nxos::ptp_ports(get("show ptp brief")).into_iter().collect();
+    let (mut ptp_list, ptp_bad) = nxos::ptp_brief(get("show ptp brief"));
+    let brief_text = get("show ptp brief").as_str().unwrap_or("");
+    if ptp_list.is_empty() && !nxos::ptp_refused(brief_text) {
+        ptp_list = nxos::ptp_brief_text(brief_text);
+    }
+    let ptp_ports: HashMap<String, String> = ptp_list.iter().cloned().collect();
     let mut ports: Vec<Port> = nxos::interfaces(get("show interface"))
         .into_iter()
         .filter(|i| i.name.starts_with("Eth"))
@@ -405,11 +412,36 @@ pub fn assemble(out: &HashMap<&str, Value>, prev: &SwState, now: u64) -> SwState
     }
     st.ports = ports;
     st.groups = groups;
-    st.ptp = nxos::ptp(
-        get("show ptp clock"),
-        get("show ptp parent"),
-        nxos::ptp_ports(get("show ptp brief")),
-    );
+    st.ptp = nxos::ptp(get("show ptp clock"), get("show ptp parent"), ptp_list);
+    // Ce qui n'a pas pu être lu : une réponse qui n'est pas du JSON (le texte gardé), des lignes
+    // de `show ptp brief` sans port ou sans état.
+    for c in nxos::COMMANDS {
+        if let Some(t) = get(c).as_str() {
+            let line = t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no output");
+            st.unread.insert(c.to_string(), line.chars().take(160).collect());
+        }
+    }
+    if ptp_bad > 0 {
+        st.unread.insert("show ptp brief".into(), format!("{ptp_bad} rows without port or state"));
+    }
+    let brief = get("show ptp brief");
+    if !st.ptp.ports.is_empty() && brief.is_string() {
+        // Lu en texte : ce n'est plus illisible.
+        st.unread.remove("show ptp brief");
+    }
+    st.ptp.status = if brief.is_object() || st.ptp.status == "on" || !st.ptp.ports.is_empty() {
+        "on"
+    } else if ["show ptp brief", "show ptp clock"]
+        .iter()
+        .any(|c| get(c).as_str().is_some_and(nxos::ptp_refused))
+    {
+        "off"
+    } else if brief.is_string() {
+        "unread"
+    } else {
+        ""
+    }
+    .into();
     if !prev.ptp.grandmaster.is_empty()
         && !st.ptp.grandmaster.is_empty()
         && prev.ptp.grandmaster != st.ptp.grandmaster
@@ -626,16 +658,18 @@ impl Switches {
             let link = l.as_ref().ok_or("no link")?;
             let mut out: HashMap<&str, Value> = HashMap::new();
             for cmd in nxos::COMMANDS {
+                // Une réponse qui n'est pas du JSON (« % Invalid command », un message) est gardée
+                // en texte : `assemble` la note et dit pourquoi (PTP absent…).
                 match link.run(&format!("{cmd} | json")).await {
                     Ok(text) => {
-                        out.insert(cmd, json_of(&text).unwrap_or(Value::Null));
+                        out.insert(cmd, json_of(&text).unwrap_or(Value::String(text)));
                     }
                     Err(e) if cmd == "show version" => return Err(e),
                     Err(e) => {
                         if link.closed() {
                             return Err(e);
                         }
-                        out.insert(cmd, Value::Null);
+                        out.insert(cmd, Value::String(e));
                     }
                 }
             }
@@ -648,7 +682,15 @@ impl Switches {
         let mut states = self.states.write().unwrap();
         let prev = states.remove(&def.id).unwrap_or_default();
         let st = match result {
-            Ok(out) => assemble(&out, &prev, now),
+            Ok(out) => {
+                let st = assemble(&out, &prev, now);
+                for (c, why) in &st.unread {
+                    if prev.unread.get(c) != Some(why) {
+                        tracing::warn!("WARN switch {} ({}): {c}: {why}", def.name, def.host);
+                    }
+                }
+                st
+            }
             Err(e) => {
                 if !e.is_empty() {
                     tracing::warn!("WARN switch {} ({}): {e}", def.name, def.host);

@@ -411,7 +411,9 @@ mod tests {
             for c in crate::nxos::COMMANDS {
                 out.insert(
                     c,
-                    crate::switches::json_of(&w.run(&d.id, &format!("{c} | json")).unwrap())
+                    w.run(&d.id, &format!("{c} | json"))
+                        .ok()
+                        .and_then(|t| crate::switches::json_of(&t))
                         .unwrap_or_default(),
                 );
             }

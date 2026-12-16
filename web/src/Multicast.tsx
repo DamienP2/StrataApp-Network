@@ -78,7 +78,7 @@ export function Multicast({ me }: { me: Me }) {
   ];
   const flowPath = (x: Emitter, n: number) => `/api/multicast/emitters/${encodeURIComponent(x.device)}/flows/${n}`;
   return (
-    <section className="nw-page two">
+    <section className="nw-page side">
       <div className="nw-split" style={{ gridTemplateColumns: '260px 1fr' }}>
         <div className="nw-list">
           <div className="nw-listh">
@@ -106,68 +106,70 @@ export function Multicast({ me }: { me: Me }) {
             </div>
           ))}
         </div>
-        <div className="nw-right">
-          {tab === 'x' ? (
-            <Gaps devs={devs} manage={me.rights.manage} onFix={(fixes) => void call('POST', '/api/multicast/fix', { fixes })} />
-          ) : !e ? (
-            data && <Empty icon={Radio} text={t('No emitter')} />
-          ) : (
-            <Plan
-              e={e}
-              data={data!}
-              tab={tab}
-              manage={editable(e, me.rights.manage)}
-              core={me.cockpit ?? ''}
-              onFlow={() => setFlow(true)}
-              onMenu={(ev) => openContextMenu(ev, menu(e))}
-              onName={(n, name) => call('PUT', flowPath(e, n), { name }).then(() => undefined)}
-              onAddr={(n, k, field, v) => {
-                if (field === 'port') {
-                  const p = portIn(v);
-                  if (p === null) {
-                    toast(`${t('Bad port')} ${v}`, 'error');
+        <div className="nw-col">
+          <div className="nw-right">
+            {tab === 'x' ? (
+              <Gaps devs={devs} manage={me.rights.manage} onFix={(fixes) => void call('POST', '/api/multicast/fix', { fixes })} />
+            ) : !e ? (
+              data && <Empty icon={Radio} text={t('No emitter')} />
+            ) : (
+              <Plan
+                e={e}
+                data={data!}
+                tab={tab}
+                manage={editable(e, me.rights.manage)}
+                core={me.cockpit ?? ''}
+                onFlow={() => setFlow(true)}
+                onMenu={(ev) => openContextMenu(ev, menu(e))}
+                onName={(n, name) => call('PUT', flowPath(e, n), { name }).then(() => undefined)}
+                onAddr={(n, k, field, v) => {
+                  if (field === 'port') {
+                    const p = portIn(v);
+                    if (p === null) {
+                      toast(`${t('Bad port')} ${v}`, 'error');
+                      return Promise.resolve(false);
+                    }
+                    return call('PUT', `${flowPath(e, n)}/${k}`, { port: p });
+                  }
+                  if (v.trim() && !mcastOk(v)) {
+                    toast(`${t('Bad address')} ${v}`, 'error');
                     return Promise.resolve(false);
                   }
-                  return call('PUT', `${flowPath(e, n)}/${k}`, { port: p });
-                }
-                if (v.trim() && !mcastOk(v)) {
-                  toast(`${t('Bad address')} ${v}`, 'error');
-                  return Promise.resolve(false);
-                }
-                return call('PUT', `${flowPath(e, n)}/${k}`, { [field]: v.trim() });
-              }}
-              onConvention={async (f) => {
-                const n = f ? handCount(f) : e.flows.reduce((s, x) => s + handCount(x), 0);
-                const ok = await confirmDialog({
-                  title: f ? t('Flow {n} back to the convention?', { n: f.name ? `${f.n} · ${f.name}` : f.n }) : t('Back to the convention?'),
-                  message: tn(n, '{n} essence set by hand', '{n} essences set by hand'),
-                  confirm: t('Convention'),
-                });
-                if (ok) await call('POST', `/api/multicast/emitters/${encodeURIComponent(e.device)}/convention`, f ? { n: f.n } : {});
-              }}
-              onDelete={async (f) => {
-                const ok = await confirmDialog({
-                  title: t('Delete flow {n}?', { n: f.name ? `${f.n} · ${f.name}` : f.n }),
-                  confirm: t('Delete'),
-                  danger: true,
-                });
-                if (ok) await call('DELETE', flowPath(e, f.n));
-              }}
-            />
-          )}
+                  return call('PUT', `${flowPath(e, n)}/${k}`, { [field]: v.trim() });
+                }}
+                onConvention={async (f) => {
+                  const n = f ? handCount(f) : e.flows.reduce((s, x) => s + handCount(x), 0);
+                  const ok = await confirmDialog({
+                    title: f ? t('Flow {n} back to the convention?', { n: f.name ? `${f.n} · ${f.name}` : f.n }) : t('Back to the convention?'),
+                    message: tn(n, '{n} essence set by hand', '{n} essences set by hand'),
+                    confirm: t('Convention'),
+                  });
+                  if (ok) await call('POST', `/api/multicast/emitters/${encodeURIComponent(e.device)}/convention`, f ? { n: f.n } : {});
+                }}
+                onDelete={async (f) => {
+                  const ok = await confirmDialog({
+                    title: t('Delete flow {n}?', { n: f.name ? `${f.n} · ${f.name}` : f.n }),
+                    confirm: t('Delete'),
+                    danger: true,
+                  });
+                  if (ok) await call('DELETE', flowPath(e, f.n));
+                }}
+              />
+            )}
+          </div>
+          <BottomTabs<Tab>
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              { value: '', label: t('All') },
+              { value: 'video', label: t('Video') },
+              { value: 'audio', label: t('Audio') },
+              { value: 'anc', label: 'ANC' },
+              { value: 'x', label: t('Gaps'), count: devs.length || undefined },
+            ]}
+          />
         </div>
       </div>
-      <BottomTabs<Tab>
-        value={tab}
-        onChange={setTab}
-        tabs={[
-          { value: '', label: t('All') },
-          { value: 'video', label: t('Video') },
-          { value: 'audio', label: t('Audio') },
-          { value: 'anc', label: 'ANC' },
-          { value: 'x', label: t('Gaps'), count: devs.length || undefined },
-        ]}
-      />
       {flow && e && data && (
         <FlowDialog
           e={e}

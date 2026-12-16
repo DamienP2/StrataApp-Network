@@ -79,7 +79,14 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   de mot), partie trouvée surlignée, flèches, Entrée, Échap.
 - **Switchs** : Cisco Nexus relevés en SSH toutes les 10 s (NX-OS, commandes `| json`) : version,
   interfaces et erreurs, groupes IGMP et routes multicast, PTP, voisins LLDP, table MAC,
-  ressources, températures, VLAN (`show vlan brief`, `show interface trunk`). Façade des ports,
+  ressources, températures, VLAN (`show vlan brief`, `show interface trunk`). PTP : les champs
+  de NX-OS 9.3 et 10.x (`show ptp brief` : `ptp-ifindex` et l'état en minuscules, en lignes ou en
+  colonnes selon la version, ou en texte ; `show ptp clock` : `domain-id`,
+  `mean-path-delay-to-master`, `clock-state` ; `show ptp parent` : `gm-id`, `gm-class`). Une
+  réponse refusée ou pas en JSON est gardée et notée une fois dans le journal du service
+  (« WARN switch … : show ptp brief : … ») ; la colonne PTP dit l'état du port, « Désactivé »
+  (port listé coupé), « — » (pas de PTP sur le port) ou « PTP désactivé » (pas de `feature ptp`
+  sur le switch). Façade des ports,
   journal, coupure d'un port. La façade : les cages comme sur l'appareil (blocs, rangées,
   numéros au-dessus et au-dessous, uplinks à part, une façade par membre de pile ou module),
   remplies de la couleur de leur VLAN (une couleur fixe par n° ; trunk : rayures de ses VLAN et

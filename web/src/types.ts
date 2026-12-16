@@ -104,6 +104,10 @@ export interface Devices {
 }
 
 export interface PtpView {
+  /** on : PTP répond ; off : commandes refusées (`feature ptp` absente) ; unread : réponse illisible ; '' : pas lu. */
+  status: '' | 'on' | 'off' | 'unread';
+  /** Les commandes PTP illisibles et pourquoi. */
+  unread: string[];
   clock: string;
   domain: number | null;
   grandmaster: string;

@@ -1,11 +1,12 @@
 {
-  "parent-clock-id": "00:3a:9c:ff:fe:21:00:01",
-  "parent-port-number": "1",
-  "parent-ip-address": "192.168.10.2",
-  "gm-clock-id": "ec:46:70:ff:fe:00:1a:2b",
-  "gm-clock-quality-class": "6",
-  "gm-clock-quality-accuracy": "33",
-  "gm-clock-quality-offset": "20061",
+  "clock-id": "00:3a:9c:ff:fe:21:00:01",
+  "port-num": "1",
+  "obs-parent-offset": "N/A",
+  "obs-parent-clk-phase-chg": "N/A",
+  "gm-id": "ec:46:70:ff:fe:00:1a:2b",
+  "gm-class": "6",
+  "gm-accuracy": "33",
+  "gm-scaled-log-variance": "20061",
   "gm-priority1": "128",
   "gm-priority2": "128"
 }

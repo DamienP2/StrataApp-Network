@@ -697,34 +697,107 @@ pub fn merge_routes(groups: &mut Vec<Group>, routes: Vec<Group>) {
     }
 }
 
+/// L'horloge PTP du switch : `show ptp clock`, `show ptp parent`, les ports de `show ptp brief`.
+/// Les noms des champs sont ceux de NX-OS 9.3 et 10.x (`domain-id`, `mean-path-delay-to-master`,
+/// `gm-id`, `gm-class`…), avec quelques variantes plus anciennes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ptp {
+    /// « on » (PTP répond), « off » (commande refusée : `feature ptp` absente), « unread » (une
+    /// réponse illisible), « » (pas encore lu).
+    pub status: String,
     /// « Boundary », « Transparent »…
     pub clock: String,
     pub domain: String,
     pub clock_id: String,
+    /// L'état de l'horloge, s'il est dit (`clock-state`, NX-OS 10.x).
+    pub state: String,
+    pub priority1: String,
+    pub priority2: String,
+    /// Le nombre de sauts jusqu'au grandmaster.
+    pub steps: Option<u32>,
+    /// Le parent (l'horloge d'où vient le temps).
+    pub parent: String,
     pub grandmaster: String,
+    pub gm_class: String,
+    pub gm_accuracy: String,
+    pub gm_priority1: String,
     /// L'écart au maître (ns), si un port est esclave.
     pub offset_ns: Option<f64>,
     pub delay_ns: Option<f64>,
-    /// L'état de chaque port : (port, « Master », « Slave », « Passive »…).
+    /// L'état de chaque port : (port, « Master », « Slave », « Passive », « Disabled »…).
     pub ports: Vec<(String, String)>,
 }
 
-/// `show ptp brief`.
-pub fn ptp_ports(v: &Value) -> Vec<(String, String)> {
-    all_rows(v)
-        .into_iter()
-        .filter_map(|r| {
-            let p = short_if(&s(
-                r,
-                &["ptp-ifname", "ptp_ifname", "ifname", "interface", "port"],
-            ));
-            let st = s(r, &["state", "port-state", "port_state"]);
-            (!p.is_empty() && !st.is_empty()).then(|| (p, title(&st)))
+/// Les noms d'interface de `show ptp brief` selon les versions : `ptp-ifindex` sur NX-OS 9.3 et
+/// 10.x (malgré son nom, « Eth1/1 »).
+const PTP_IF: &[&str] = &[
+    "ptp-ifindex",
+    "ptp_ifindex",
+    "intf-name",
+    "interface_name",
+    "ptp-ifname",
+    "ifname",
+    "interface",
+    "port",
+];
+const PTP_STATE: &[&str] = &["state", "port-state", "port_state", "ptp-state"];
+
+/// `show ptp brief` : l'état de chaque port PTP, et le nombre de lignes illisibles. NX-OS donne
+/// des lignes (`ROW_ptp: [{ptp-ifindex, state}]`) ou, sur certaines versions, des colonnes
+/// (`ROW_ptp: {ptp-ifindex: [...], state: [...]}`).
+pub fn ptp_brief(v: &Value) -> (Vec<(String, String)>, usize) {
+    let mut out = Vec::new();
+    let mut bad = 0;
+    for r in all_rows(v) {
+        let col = |keys: &[&str]| keys.iter().find_map(|k| r[*k].as_array());
+        if let (Some(ifs), Some(sts)) = (col(PTP_IF), col(PTP_STATE)) {
+            for (i, st) in ifs.iter().zip(sts) {
+                match (i.as_str(), st.as_str()) {
+                    (Some(i), Some(st)) if !i.trim().is_empty() && !st.trim().is_empty() => {
+                        out.push((short_if(i), port_state(st)))
+                    }
+                    _ => bad += 1,
+                }
+            }
+            bad += ifs.len().abs_diff(sts.len());
+            continue;
+        }
+        let p = short_if(&s(r, PTP_IF));
+        let st = s(r, PTP_STATE);
+        if p.is_empty() || st.is_empty() {
+            bad += 1;
+        } else {
+            out.push((p, port_state(&st)));
+        }
+    }
+    (out, bad)
+}
+
+/// `show ptp brief` en texte (une version qui ne sait pas le dire en JSON) : les lignes
+/// « Eth1/1   Master ».
+pub fn ptp_brief_text(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let (p, st) = (w.next()?, w.next()?);
+            let p = short_if(p);
+            (p.starts_with("Eth") && w.next().is_none() && st.chars().all(|c| c.is_ascii_alphabetic() || c == '-' || c == '_'))
+                .then(|| (p, port_state(st)))
         })
         .collect()
+}
+
+/// `show ptp brief` : l'état de chaque port PTP.
+#[cfg(test)]
+pub fn ptp_ports(v: &Value) -> Vec<(String, String)> {
+    ptp_brief(v).0
+}
+
+/// Un état de port PTP écrit d'une seule façon : « master » → « Master », « pre_master » →
+/// « Pre-master ».
+pub fn port_state(t: &str) -> String {
+    title(&t.trim().replace(['_', ' '], "-"))
 }
 
 fn title(t: &str) -> String {
@@ -735,38 +808,54 @@ fn title(t: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Un message de NX-OS qui dit que PTP n'est pas là (`feature ptp` absente : les commandes
+/// `show ptp` n'existent pas).
+pub fn ptp_refused(text: &str) -> bool {
+    let l = text.to_ascii_lowercase();
+    l.contains("invalid command") || l.contains("not enabled") || l.contains("feature ptp")
+}
+
 /// `show ptp clock` et `show ptp parent`, avec les ports de `show ptp brief`.
 pub fn ptp(clock: &Value, parent: &Value, ports: Vec<(String, String)>) -> Ptp {
-    let ctype = deep(clock, &["clock-type", "clock_type", "type"]);
-    let clock_kind = if ctype.is_empty() {
-        "Boundary".to_string()
-    } else {
-        title(ctype.split_whitespace().next().unwrap_or("Boundary"))
+    let ctype = s(clock, &["device-type", "clock-type", "clock_type", "type"]);
+    let clock_kind = match ctype.to_ascii_lowercase().as_str() {
+        "" | "bc" => "Boundary".to_string(),
+        "tc" | "e2e-tc" | "p2p-tc" => "Transparent".to_string(),
+        "oc" => "Ordinary".to_string(),
+        x => title(x.split_whitespace().next().unwrap_or("Boundary")),
     };
     let num = |v: &Value, keys: &[&str]| {
-        deep(v, keys)
+        s(v, keys)
             .split_whitespace()
             .next()
             .and_then(|x| x.parse::<f64>().ok())
     };
     Ptp {
+        status: if clock.is_object() || parent.is_object() {
+            "on".into()
+        } else {
+            String::new()
+        },
         clock: clock_kind,
-        domain: deep(clock, &["domain", "clock-domain", "clock_domain"]),
-        clock_id: deep(clock, &["clock-id", "clock_id", "local-clock-id"]),
-        grandmaster: deep(
+        domain: s(clock, &["domain-id", "domain", "clock-domain", "clock_domain"]),
+        clock_id: s(clock, &["clock-id", "clock_id", "local-clock-id"]),
+        state: title(&s(clock, &["clock-state", "clock_state"])),
+        priority1: s(clock, &["priority1"]),
+        priority2: s(clock, &["priority2"]),
+        steps: num(clock, &["steps-removed", "steps_removed"]).map(|x| x as u32),
+        parent: s(parent, &["clock-id", "parent-clock-id", "parent-id"]),
+        grandmaster: s(
             parent,
-            &[
-                "gm-clock-id",
-                "gm_clock_id",
-                "grandmaster-clock-id",
-                "gm-identity",
-            ],
+            &["gm-id", "gm-clock-id", "gm_clock_id", "grandmaster-clock-id", "gm-identity"],
         ),
-        offset_ns: num(
+        gm_class: s(parent, &["gm-class", "gm-clock-quality-class"]),
+        gm_accuracy: s(parent, &["gm-accuracy", "gm-clock-quality-accuracy"]),
+        gm_priority1: s(parent, &["gm-priority1"]),
+        offset_ns: num(clock, &["offset-from-master", "offset_from_master", "offset"]),
+        delay_ns: num(
             clock,
-            &["offset-from-master", "offset_from_master", "offset"],
+            &["mean-path-delay-to-master", "mean-path-delay", "mean_path_delay", "mean-delay"],
         ),
-        delay_ns: num(clock, &["mean-path-delay", "mean_path_delay", "mean-delay"]),
         ports,
     }
 }
@@ -909,6 +998,10 @@ mod tests {
             "igmp" => include_str!("../tests/fixtures/show_ip_igmp_snooping_groups.json"),
             "mroute" => include_str!("../tests/fixtures/show_ip_mroute.json"),
             "ptp_brief" => include_str!("../tests/fixtures/show_ptp_brief.json"),
+            "ptp_brief_columns" => include_str!("../tests/fixtures/show_ptp_brief_columns.json"),
+            "ptp_brief_one" => include_str!("../tests/fixtures/show_ptp_brief_one.json"),
+            "ptp_clock_old" => include_str!("../tests/fixtures/show_ptp_clock_old.json"),
+            "ptp_parent_old" => include_str!("../tests/fixtures/show_ptp_parent_old.json"),
             "ptp_clock" => include_str!("../tests/fixtures/show_ptp_clock.json"),
             "ptp_parent" => include_str!("../tests/fixtures/show_ptp_parent.json"),
             "lldp" => include_str!("../tests/fixtures/show_lldp_neighbors_detail.json"),
@@ -1090,6 +1183,8 @@ mod tests {
         assert_eq!(g[0].source, Some("192.168.10.31".parse().unwrap()));
     }
 
+    /// Les formats réels de NX-OS 9.3 et 10.x (NX-API CLI Reference) : `ptp-ifindex`, l'état en
+    /// minuscules, `domain-id`, `mean-path-delay-to-master`, `gm-id`.
     #[test]
     fn show_ptp() {
         let p = ptp(
@@ -1097,19 +1192,48 @@ mod tests {
             &fx("ptp_parent"),
             ptp_ports(&fx("ptp_brief")),
         );
-        assert_eq!(p.clock, "Boundary");
-        assert_eq!(p.domain, "127");
+        assert_eq!((p.status.as_str(), p.clock.as_str(), p.domain.as_str()), ("on", "Boundary", "127"));
         assert_eq!(p.grandmaster, "ec:46:70:ff:fe:00:1a:2b");
-        assert_eq!(p.offset_ns, Some(-8.0));
-        assert_eq!(p.delay_ns, Some(412.0));
+        assert_eq!((p.gm_class.as_str(), p.parent.as_str(), p.steps), ("6", "00:3a:9c:ff:fe:21:00:01", Some(2)));
+        assert_eq!((p.offset_ns, p.delay_ns, p.state.as_str()), (Some(-8.0), Some(412.0), "Locked"));
         assert_eq!(
             p.ports,
             vec![
                 ("Eth1/1".into(), "Master".into()),
                 ("Eth1/2".into(), "Master".into()),
+                ("Eth1/3".into(), "Disabled".into()),
                 ("Eth1/49".into(), "Slave".into())
             ]
         );
+    }
+
+    #[test]
+    fn ptp_brief_in_every_shape() {
+        // En colonnes (certaines versions), une seule ligne (un objet), en texte.
+        assert_eq!(
+            ptp_brief(&fx("ptp_brief_columns")),
+            (
+                vec![
+                    ("Eth1/41".into(), "Slave".into()),
+                    ("Eth1/42".into(), "Passive".into()),
+                    ("Eth1/43".into(), "Pre-master".into())
+                ],
+                0
+            )
+        );
+        assert_eq!(ptp_ports(&fx("ptp_brief_one")), vec![("Eth1/49".into(), "Slave".into())]);
+        let text = "PTP port status\n-----------------------\nPort                  State\n--------------------- ------------\nEth1/1                Master\nEth1/49               Slave\n";
+        assert_eq!(ptp_brief_text(text), vec![("Eth1/1".into(), "Master".into()), ("Eth1/49".into(), "Slave".into())]);
+        // Une ligne sans port : comptée, pas inventée.
+        assert_eq!(ptp_brief(&serde_json::json!({"TABLE_ptp": {"ROW_ptp": [{"state": "master"}]}})).1, 1);
+        assert!(ptp_refused("% Invalid command at '^' marker."));
+        assert!(!ptp_refused(text));
+        // Les noms d'avant.
+        let p = ptp(&fx("ptp_clock_old"), &fx("ptp_parent_old"), vec![]);
+        assert_eq!((p.domain.as_str(), p.offset_ns, p.delay_ns), ("0", Some(35.0), Some(120.0)));
+        assert_eq!((p.grandmaster.as_str(), p.gm_class.as_str(), p.parent.as_str()), ("ec:46:70:ff:fe:00:1a:2b", "7", "00:3a:9c:ff:fe:21:00:01"));
+        // Rien de lu : ni « on » ni ports.
+        assert_eq!(ptp(&Value::Null, &Value::String("% Invalid command".into()), vec![]).status, "");
     }
 
     #[test]

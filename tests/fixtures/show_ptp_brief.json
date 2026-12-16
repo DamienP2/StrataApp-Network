@@ -1,9 +1,12 @@
 {
+  "gptp-flag": "0",
   "TABLE_ptp": {
     "ROW_ptp": [
-      {"ptp-ifname": "Ethernet1/1", "state": "Master"},
-      {"ptp-ifname": "Ethernet1/2", "state": "Master"},
-      {"ptp-ifname": "Ethernet1/49", "state": "Slave"}
+      {"ptp-ifindex": "Eth1/1", "state": "master"},
+      {"ptp-ifindex": "Eth1/2", "state": "master"},
+      {"ptp-ifindex": "Eth1/3", "state": "disabled"},
+      {"ptp-ifindex": "Eth1/49", "state": "slave"}
     ]
-  }
+  },
+  "ptp-end": "PTP-END"
 }
