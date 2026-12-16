@@ -4,7 +4,8 @@
 // retour à la convention). Deux switchs d'autres marques (Netgear M4250, Aruba CX 6300M), que la
 // démo ne simule pas, montrent leur façade du catalogue (reseau-faces.json). Données reprises par
 // docs/maquettes/capture-reseau.mjs ; construite par docs/maquettes/build-reseau.mjs en un seul
-// fichier : docs/maquettes/reseau.html.
+// fichier : docs/maquettes/reseau.html. Les plages y sont nommées (Média A et B en ST 2110, une plage
+// « PTZ Plateau » créée à la main) ; les plages, un nouvel émetteur et le plan se modifient ici.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@strata/ui/styles.css';
@@ -12,7 +13,8 @@ import '../src/network.css';
 import { ContextMenuHost, DialogHost, Toasts, addTranslations, installEscape, installTooltips } from '@strata/ui';
 import { fr } from '../src/fr';
 import { App } from '../src/App';
-import type { Convention, Emitter, Ess, Faceplate, Flow, Mcast, SwitchFull, SwitchSum } from '../src/types';
+import type { Convention, Device, Devices, Emitter, Ess, Faceplate, Flow, IpRange, Mcast, SwitchFull, SwitchSum } from '../src/types';
+import { rangeSpan } from '../src/devfilter';
 import captured from './reseau-data.json';
 import faces from './reseau-faces.json';
 
@@ -44,8 +46,8 @@ function other(id: string, name: string, model: string, host: string, rename: (p
     const n = rename(p.name);
     if (d && n) db[`/api/switches/${id}/port?name=${n}`] = d;
   }
-  const full: SwitchFull = { ...leaf, id, name, model, host, os: '', hostname: name, role: 'access', ports, vlans, faceplate: face, mcast: [], log: [], ptpPorts: [], active: ports.filter((p) => p.up).length, total: ports.length };
-  const { ports: _p, mcast: _m, log: _l, ptpPorts: _t, vlans: _v, faceplate: _f, ...sum } = full;
+  const full: SwitchFull = { ...leaf, id, name, model, host, os: '', hostname: name, role: 'access', net: 'g', st2110: false, ports, vlans, faceplate: face, mcast: [], log: [], ptpPorts: [], active: ports.filter((p) => p.up).length, total: ports.length };
+  const { ports: _p, mcast: _m, log: _l, ptpPorts: _t, vlans: _v, faceplate: _f, st2110: _s, ...sum } = full;
   return [sum as SwitchSum, full];
 }
 // Une démo qui vient de démarrer n'a que quelques mesures par port : on prolonge la courbe.
@@ -55,6 +57,66 @@ for (const [k, v] of Object.entries(db)) {
   const [t, i, o] = h[h.length - 1];
   const w = (x: number, k: number) => Math.max(0, Math.round(x * (1 + 0.06 * Math.sin(k / 3) + 0.03 * Math.sin(k * 1.7))));
   (v as { history: [number, number, number][] }).history = Array.from({ length: 60 }, (_, k) => [t - (59 - k) * 10000, w(i, k), w(o, k + 5)]);
+}
+
+// Les plages de la maquette : nommées, les réseaux média ST 2110, une plage créée à la main.
+const devs = db['/api/devices'] as Devices;
+const NAMES: Record<string, [string, boolean]> = {
+  '10.0.0.0/24': ['Gestion', false],
+  '10.0.1.0/24': ['Serveurs', false],
+  '192.168.10.0/24': ['Média A', true],
+  '192.168.20.0/24': ['Média B', true],
+};
+for (const r of devs.ranges) [r.name, r.st2110] = NAMES[r.cidr] ?? [r.name, r.st2110];
+const ptz: IpRange = { cidr: '10.0.0.160-10.0.0.199', iface: '', ip: null, here: false, free: 40, gaps: [['10.0.0.160', '10.0.0.199']], name: 'PTZ Plateau', manual: true, st2110: false, size: 40 };
+devs.ranges.splice(1, 0, ptz);
+// Ses IP libres ne le sont plus dans le réseau qui la contient.
+for (const r of devs.ranges.filter((x) => x.cidr === '10.0.0.0/24')) {
+  const out: [string, string][] = [];
+  const ip = (n: number) => `10.0.0.${n}`;
+  for (const [a, b] of r.gaps) {
+    const x = Number(a.split('.')[3]);
+    const y = Number(b.split('.')[3]);
+    if (y < 160 || x > 199) out.push([a, b]);
+    else {
+      if (x < 160) out.push([a, ip(159)]);
+      if (y > 199) out.push([ip(200), b]);
+    }
+  }
+  r.gaps = out;
+  r.free -= 40;
+}
+
+/** Une plage créée ou modifiée (nom, ST 2110 ; une plage à la main, aussi ses adresses). */
+function setRange(b: Json) {
+  const was = devs.ranges.find((r) => r.cidr === b.was);
+  const key = String(b.range ?? '').trim();
+  const span = rangeSpan(key.replace(/^(\d+\.\d+\.\d+\.)(\d+)-(\d+)$/, '$1$2-$1$3'));
+  if ((!was || was.manual) && !span) throw new Refused(400, `bad range ${key}`);
+  const cidr = was && !was.manual ? was.cidr : key.includes('-') ? key.replace(/^(\d+\.\d+\.\d+\.)(\d+)-(\d+)$/, '$1$2-$1$3') : key;
+  if (devs.ranges.some((r) => r !== was && r.cidr === cidr)) throw new Refused(409, `range ${cidr} already exists`);
+  const size = span ? span[1] - span[0] + 1 : (was?.size ?? 0);
+  const next: IpRange = { ...(was ?? { iface: '', ip: null, here: false, gaps: [], free: size, manual: true, size }), cidr, name: String(b.name ?? ''), st2110: !!b.st2110 };
+  if (was) devs.ranges[devs.ranges.indexOf(was)] = next;
+  else devs.ranges.push(next);
+}
+
+/** Un équipement créé (par exemple un émetteur pas encore vu sur le réseau). */
+function newDevice(b: Json): string {
+  const id = `new${devs.devices.length}`;
+  const want = ((b.addrs as { want?: string }[] | undefined) ?? [])[0]?.want ?? '';
+  const d: Device = {
+    id, name: String(b.name ?? ''), auto: null, kind: String(b.kind ?? 'q'), vendor: '', mac: '', st2110: !!b.st2110, id2110: Number(b.id2110) || 0, manual: true, known: true,
+    seen: 0, first: Date.now(), online: false, nofix: false, dhcp: false, conflict: false, with: [], absent: [], flows: 0, ports: [],
+    addrs: want ? [{ range: '', mac: '', ip: '', want, seen: 0, at: '', mode: 'auto', reserve: false, cell: 'fixed', by: '' }] : [],
+  };
+  devs.devices.push(d);
+  if (d.st2110 && d.id2110) {
+    mc.emitters.push({ device: id, name: d.name, label: d.name, id: d.id2110, reserved: [d.id2110, d.id2110], flows: [], extras: [], count: 0, gaps: 0, core: false, mac: '', ip: want, ips: want ? [want] : [], vendor: '', kind: d.kind, id2110: d.id2110 });
+    mc.emitters.sort((a, b) => Number(b.core) - Number(a.core) || a.id - b.id);
+    recount();
+  }
+  return id;
 }
 
 const eth = (p: string) => Number(/^Eth1\/(\d+)$/.exec(p)?.[1] ?? 0);
@@ -232,6 +294,12 @@ function route(method: string, url: URL, body: Json): unknown {
     return { ok: true };
   }
   if (p === '/api/switches/test') return { ok: true, model: 'Nexus 93180YC-FX3', os: '10.4(3)' };
+  if (p === '/api/ranges' && method === 'POST') return setRange(body), { ok: true };
+  if (p === '/api/ranges/remove' && method === 'POST') {
+    devs.ranges = devs.ranges.filter((r) => !(r.manual && r.cidr === body.range));
+    return { ok: true };
+  }
+  if (p === '/api/devices' && method === 'POST') return { id: newDevice(body) };
   return { ok: true };
 }
 
