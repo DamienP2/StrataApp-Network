@@ -1,0 +1,11 @@
+{
+  "ptp-header": "PTP past corrections",
+  "TABLE_ptp": {
+    "ROW_ptp": [
+      {"intf-name": "Eth1/49", "sup-time": "Tue Dec 15 17:20:41 2026 702517", "correction-val": "-12", "mean-path-delay": "412"},
+      {"intf-name": "Eth1/49", "sup-time": "Tue Dec 15 17:20:40 2026 701112", "correction-val": "23", "mean-path-delay": "411"},
+      {"intf-name": "Eth1/49", "sup-time": "Tue Dec 15 17:20:39 2026 699880", "correction-val": "-640", "mean-path-delay": "414"}
+    ]
+  },
+  "ptp-end": "PTP-END"
+}

@@ -8,7 +8,7 @@
 // seule (signalé : un cadenas, le lien vers le Core), et n'est pas choisi d'office. Le tableau a des
 // colonnes de largeur fixe (un texte trop long : « … », en entier en infobulle). « + Équipement »
 // fait émetteur un équipement vu, ou un nouveau, pas encore vu sur le réseau.
-import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Ellipsis, Lock, Pencil, Radio, RotateCcw, Settings } from 'lucide-react';
 import { Dropdown, Empty, Field, Modal, Segmented, confirmDialog, openContextMenu, t, tn, toast, type MenuItem } from '@strata/ui';
 import { api } from './api';
@@ -205,9 +205,11 @@ export function Multicast({ me }: { me: Me }) {
   );
 }
 
-/** Les largeurs des colonnes d'un plan (px) : fixes, quel que soit le contenu. */
-const W = { n: 60, name: 170, ip: 160, act: 36 };
-const planWidth = (keys: readonly EssKey[], menu?: boolean) => W.n + W.name + keys.length * 2 * W.ip + (menu ? W.act : 0);
+/** Les largeurs des colonnes d'un plan (px) : fixes, quel que soit le contenu. Une colonne par
+ * essence (A au-dessus de B) et un nom étroit (« … », en entier en infobulle) : le plan complet
+ * tient sans défilement à 1280 px, ou à côté d'un panneau de 700 px. */
+const W = { n: 60, name: 110, ess: 164, act: 36 };
+const planWidth = (keys: readonly EssKey[], menu?: boolean) => W.n + W.name + keys.length * W.ess + (menu ? W.act : 0);
 
 function PlanCols({ keys, menu }: { keys: readonly EssKey[]; menu?: boolean }) {
   return (
@@ -215,55 +217,38 @@ function PlanCols({ keys, menu }: { keys: readonly EssKey[]; menu?: boolean }) {
       <col style={{ width: W.n }} />
       <col style={{ width: W.name }} />
       {keys.map((k) => (
-        <Fragment key={k}>
-          <col style={{ width: W.ip }} />
-          <col style={{ width: W.ip }} />
-        </Fragment>
+        <col key={k} style={{ width: W.ess }} />
       ))}
       {menu && <col style={{ width: W.act }} />}
     </colgroup>
   );
 }
 
-/** L'en-tête d'un plan : N°, Nom, puis un groupe par essence (A et B). */
+/** L'en-tête d'un plan : N°, Nom, puis une colonne par essence. */
 function PlanHead({ keys, menu }: { keys: readonly EssKey[]; menu?: boolean }) {
   return (
     <thead>
       <tr>
-        <th rowSpan={2}>{t('Flow')}</th>
-        <th rowSpan={2}>{t('Name')}</th>
+        <th>{t('Flow')}</th>
+        <th>{t('Name')}</th>
         {keys.map((k) => (
-          <th key={k} colSpan={2} className="nw-ess nw-l">
+          <th key={k} className="nw-ess nw-l">
             {t(ESS_LABEL[k])}
           </th>
         ))}
-        {menu && <th rowSpan={2} className="nw-act" />}
-      </tr>
-      <tr>
-        {keys.map((k) => (
-          <Fragment key={k}>
-            <th className="nw-l">
-              <span className="nw-ab">
-                <NetDot net="a" />A
-              </span>
-            </th>
-            <th>
-              <span className="nw-ab">
-                <NetDot net="b" />B
-              </span>
-            </th>
-          </Fragment>
-        ))}
+        {menu && <th className="nw-act" />}
       </tr>
     </thead>
   );
 }
 
-/** Le détail discret d'une essence : sa norme, son port, qui l'utilise, si elle est vue. */
+/** Le détail discret d'une essence : sa norme, ses adresses et son port, qui l'utilise, si elle
+ * est vue. */
 const essTip = (r: Ess) =>
   [
     `2110-${r.part} · ${t(PART_NAME[r.part] ?? '')}`,
-    `Port ${r.port}`,
+    `A ${r.a ?? '—'}:${r.port}`,
+    `B ${r.b ?? '—'}:${r.port}`,
     r.usedBy.length ? `${t('Used by')} : ${r.usedBy.join(', ')}` : '',
     r.seen ? t('Seen') : '',
     r.manual ? t('Set by hand') : '',
@@ -271,66 +256,58 @@ const essTip = (r: Ess) =>
     .filter(Boolean)
     .join('\n');
 
-/** Les adresses A et B d'une essence, chacune avec son port (`239.21.23.1:20000`) ; une norme
- * autre que celle par défaut en petit. Avec `onSave`, l'adresse et le port se saisissent en
- * place (vide : selon la convention). */
-function Pair({ k, r, onSave }: { k: EssKey; r: Ess | null; onSave?: (field: HandField, v: string) => Promise<boolean> }) {
-  // En saisie : l'adresse A, B, ou le port (dans la case A ou B).
-  const [edit, setEdit] = useState<'a' | 'b' | 'port-a' | 'port-b' | null>(null);
-  // Une saisie enregistrée, montrée tout de suite (en attendant la prochaine lecture du plan).
-  const [pend, setPend] = useState<Partial<Record<HandField, string>>>({});
-  useEffect(() => setPend({}), [r]);
-  if (!r)
+/** Une valeur saisie en place (clic ; Entrée ou la sortie enregistre, Échap annule), montrée
+ * tout de suite en attendant la prochaine lecture du plan. */
+function Ed({ value, cls, onSave }: { value: string; cls: string; onSave?: (v: string) => Promise<boolean> }) {
+  const [open, setOpen] = useState(false);
+  const [pend, setPend] = useState<string | null>(null);
+  useEffect(() => setPend(null), [value]);
+  const v = pend ?? value;
+  if (open)
     return (
-      <>
-        <td className="nw-l" />
-        <td />
-      </>
+      <NameInput
+        className={`nw-inl ${cls}`}
+        value={v}
+        placeholder="—"
+        onDone={(x) => {
+          setOpen(false);
+          if (x === null || x === v || !onSave) return;
+          setPend(x);
+          void onSave(x).then((ok) => !ok && setPend(null));
+        }}
+      />
     );
-  const tip = essTip(r);
-  const hand = handOf(r);
-  const val = (f: HandField) => pend[f] ?? (f === 'port' ? String(r.port) : (r[f] ?? ''));
-  const save = (f: HandField, v: string | null) => {
-    setEdit(null);
-    if (v === null || !onSave || v === val(f)) return;
-    setPend((p) => ({ ...p, [f]: v }));
-    void onSave(f, v).then((ok) => {
-      if (!ok) setPend((p) => ({ ...p, [f]: undefined }));
-    });
-  };
-  const open = (f: NonNullable<typeof edit>) => (onSave ? () => setEdit(f) : undefined);
-  const cell = (side: 'a' | 'b') => {
-    const ip = val(side);
-    return (
-      <td className={`${side === 'a' ? 'nw-l ' : ''}nw-mono nw-addr`} title={edit ? undefined : `${ip}:${val('port')}\n${tip}`}>
-        {edit === side ? (
-          <NameInput className="nw-inl nw-ipin" value={ip} placeholder="—" onDone={(v) => save(side, v)} />
-        ) : (
-          <span className={onSave ? 'nw-ed' : undefined} onClick={open(side)}>
-            {ip || '—'}
-          </span>
-        )}
-        {ip &&
-          (edit === `port-${side}` ? (
-            <>
-              :<NameInput className="nw-inl nw-portin" value={val('port')} placeholder="—" onDone={(v) => save('port', v)} />
-            </>
-          ) : (
-            <span className={`nw-port ${onSave ? 'nw-ed' : ''}`} onClick={open(`port-${side}`)}>
-              :{val('port')}
-            </span>
-          ))}
-        {side === 'a' && r.part !== DEF[k] && <small className="nw-pn">{r.part}</small>}
-        {(hand.includes(side) || hand.includes('port')) && <Pencil size={11} className="nw-manual" aria-label={t('Set by hand')} />}
-        {side === 'b' && r.seen && <Dot tone="ok" />}
-      </td>
-    );
-  };
   return (
-    <>
-      {cell('a')}
-      {cell('b')}
-    </>
+    <span className={onSave ? 'nw-ed' : undefined} onClick={onSave ? () => setOpen(true) : undefined}>
+      {v || '—'}
+    </span>
+  );
+}
+
+/** Une essence : l'adresse A et son port (`239.21.23.1:20000`) au-dessus de l'adresse B ; une
+ * norme autre que celle par défaut en petit. Avec `onSave`, chaque adresse et le port se
+ * saisissent en place (vide : selon la convention). */
+function Pair({ k, r, onSave }: { k: EssKey; r: Ess | null; onSave?: (field: HandField, v: string) => Promise<boolean> }) {
+  if (!r) return <td className="nw-l" />;
+  const hand = handOf(r);
+  const sv = (f: HandField) => (onSave ? (v: string) => onSave(f, v) : undefined);
+  return (
+    <td className="nw-l nw-mono nw-stack" title={essTip(r)}>
+      <div>
+        <NetDot net="a" />
+        <Ed value={r.a ?? ''} cls="nw-ipin" onSave={sv('a')} />
+        <span className="nw-port">
+          :<Ed value={String(r.port)} cls="nw-portin" onSave={sv('port')} />
+        </span>
+        {r.part !== DEF[k] && <small className="nw-pn">{r.part}</small>}
+        {hand.length > 0 && <Pencil size={10} className="nw-manual" aria-label={t('Set by hand')} />}
+      </div>
+      <div>
+        <NetDot net="b" />
+        <Ed value={r.b ?? ''} cls="nw-ipin" onSave={sv('b')} />
+        {r.seen && <Dot tone="ok" />}
+      </div>
+    </td>
   );
 }
 
@@ -380,7 +357,7 @@ function Plan({
     { label: t('Delete'), danger: true, onClick: () => onDelete(f) },
   ];
   const hands = manage && e.flows.some((f) => handCount(f) > 0);
-  const cols = 2 + keys.length * 2 + (manage ? 1 : 0);
+  const cols = 2 + keys.length + (manage ? 1 : 0);
   return (
     <>
       <div className="nw-swh nw-under">
@@ -627,7 +604,7 @@ function FlowDialog({ e, onClose, onDone }: { e: Emitter; onClose: () => void; o
               ))}
               {p.count > p.flows.length && !p.error && (
                 <tr>
-                  <td colSpan={2 + keys.length * 2} className="nw-muted">
+                  <td colSpan={2 + keys.length} className="nw-muted">
                     + {p.count - p.flows.length}
                   </td>
                 </tr>

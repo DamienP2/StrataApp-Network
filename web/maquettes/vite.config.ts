@@ -7,10 +7,6 @@ export default defineConfig({
   root: import.meta.dirname,
   base: './',
   plugins: [react()],
-  // Les propositions (proposition/) remplacent les pages de l'appli dans la maquette seulement.
-  resolve: {
-    dedupe: ['react', 'react-dom', 'zustand', 'lucide-react'],
-    alias: [{ find: /^\.\/(Multicast|Switches)$/, replacement: `${import.meta.dirname}/proposition/$1.tsx` }],
-  },
+  resolve: { dedupe: ['react', 'react-dom', 'zustand', 'lucide-react'] },
   build: { outDir: process.env.MAQUETTE_OUT ?? 'dist', emptyOutDir: true, assetsInlineLimit: 100_000_000, cssCodeSplit: false, rolldownOptions: { input: `${process.env.MAQUETTE ?? 'reseau'}.html`, output: { codeSplitting: false } } },
 });

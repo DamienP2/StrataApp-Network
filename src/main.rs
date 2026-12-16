@@ -13,6 +13,7 @@ mod nxos;
 mod oui;
 mod plan;
 mod ports;
+mod ptp;
 mod scan;
 mod ssh;
 mod st2110;

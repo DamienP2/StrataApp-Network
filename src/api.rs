@@ -48,6 +48,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/switches/{id}/port", get(port).post(set_port))
         .route("/api/switches/{id}/config", get(switch_config))
         .route("/api/switches/{id}/st2110", get(switch_2110))
+        .route("/api/switches/{id}/ptp", get(switch_ptp))
         .route("/api/topology", get(topo))
         .route("/api/convention", get(get_convention).post(set_convention))
         .route("/api/multicast", get(mcast))
@@ -843,6 +844,33 @@ async fn switch_2110(
     let mut v = crate::st2110::view(st, def.net, cfg.as_ref(), &peers);
     v["at"] = json!(now_ms());
     Ok(Json(v))
+}
+
+/// L'onglet PTP d'un switch : horloge, grandmaster, historique, ports, A et B, contrôles.
+async fn switch_ptp(
+    State(s): State<Arc<App>>,
+    me: User,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    see(&s, &me)?;
+    let defs = s.sw.defs.read().unwrap().clone();
+    let def = defs
+        .iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such switch"))?;
+    let states = s.sw.states.read().unwrap();
+    let peers: Vec<crate::ptp::Peer> = defs
+        .iter()
+        .map(|d| crate::ptp::Peer {
+            id: &d.id,
+            name: &d.name,
+            side: d.net,
+            st: states.get(&d.id),
+        })
+        .collect();
+    let empty = SwState::default();
+    let st = states.get(&id).unwrap_or(&empty);
+    Ok(Json(crate::ptp::view(st, def.net, &peers, now_ms())))
 }
 
 #[derive(Deserialize, Default)]

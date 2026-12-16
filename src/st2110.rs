@@ -200,7 +200,7 @@ pub fn checks(st: &SwState, side: Side, cfg: Option<&Conf>, peers: &[Peer]) -> V
         check("ptp-lock", "ok", vec![ptp.grandmaster.clone()], "show ptp parent")
     });
     if let Some(o) = ptp.offset_ns {
-        let lvl = if o.abs() > 1000.0 { "bad" } else if o.abs() > 500.0 { "warn" } else { "ok" };
+        let lvl = crate::switches::ptp_level(o);
         out.push(check("ptp-offset", lvl, vec![format!("{o:.0}")], "show ptp corrections"));
     }
     let odd: Vec<String> = ptp

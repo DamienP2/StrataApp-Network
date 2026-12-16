@@ -51,7 +51,7 @@ export function checkTitle(c: Check2110, side: string): string {
   return t(c.level === 'ok' ? x.ok : x.ko, { v, side: side.toUpperCase() });
 }
 
-function CopyCmd({ cmd }: { cmd: string }) {
+export function CopyCmd({ cmd }: { cmd: string }) {
   const [done, setDone] = useState(false);
   return (
     <button

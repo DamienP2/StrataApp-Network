@@ -105,7 +105,19 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   `show running-config` lue à l'ouverture, en lecture seule, rangée par sections (Général,
   Fonctions, Accès, PTP, VLAN, Routage, Interfaces) avec recherche ; mots de passe, clés,
   empreintes et communautés SNMP masqués (`******`) par le serveur. Un switch média (réseau A ou
-  B, ou dans une plage ST 2110) a un onglet « 2110 » : PTP (horloge, domaine, grandmaster,
+  B, ou dans une plage ST 2110) a un onglet « PTP » pour suivre le signal (lecture seule, relu
+  toutes les 10 s) : le grandmaster (identité, classe en clair, précision, priorité, source du
+  temps de `show ptp time-property`), l'horloge du switch (type, état, domaine, sauts), le parent
+  (horloge, port esclave, équipement) ; l'écart au maître et le délai moyen sur 15 min ou 1 h
+  (courbes, survol, min, max, moyenne ; l'écart min et max entre deux relèves vient des
+  corrections nouvelles de `show ptp corrections`), l'historique d'une heure gardé par le
+  service ; les seuils de l'écart : au-delà de 500 ns à surveiller (guide PTP Cisco IPFM),
+  au-delà de 1 µs un problème (SMPTE ST 2059-2) ; la façade colorée par état PTP (légende par
+  état), les ports et depuis quand ils sont dans leur état, les réseaux A et B comparés
+  (grandmaster, classe, sauts, écart), des contrôles (écart sur 15 min, classe du GM, source du
+  temps, même GM par réseau et même classe sur A et B, états des ports, domaine 127) avec la
+  commande NX-OS, et les événements (nouveau grandmaster, état d'un port, seuil franchi, état de
+  l'horloge). Il a aussi un onglet « 2110 » : PTP (horloge, domaine, grandmaster,
   profils SMPTE 2059-2 / AES67 des ports, priority1, offset et délai, rôles des ports), multicast
   (groupes, IGMP snooping, queriers, IGMPv3, PIM et plage SSM, NBM), QoS (DSCP des classes, ports
   avec une politique en entrée, storm-control), réseau et MTU ; puis des vérifications (ok, à
@@ -126,8 +138,10 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
 - **Multicast** : le plan ST 2110 par émetteur, par flux comme dans le Core : chaque flux a une
   vidéo (2110-20 ou -22), Audio 1 et Audio 2 (2110-30 ou -31) et l'ANC (2110-40), toujours là
   (migration 0.5.2 : l'ANC de chaque flux qui a une vidéo, sauf si une donnée 2110-41 ou -43 tient
-  son F). Une ligne par flux : Flux, Nom, puis chaque essence en A et B, l'adresse avec son port
-  (`239.21.23.1:20000`) ; une norme autre que celle par défaut en petit après l'adresse A ; norme,
+  son F). Une ligne par flux : Flux, Nom (étroit, « … », en entier en infobulle), puis une colonne
+  par essence, l'adresse A et son port (`239.21.23.1:20000`) au-dessus de l'adresse B : le plan
+  complet tient sans défilement à 1280 px, ou à côté d'un panneau de 700 px. Une norme autre que
+  celle par défaut en petit après l'adresse A ; norme,
   port et « Utilisé par » (les flux du Core, `/api/hardware/shared`) en infobulle, un point quand
   l'essence est vue. Les onglets Vidéo / Audio / ANC ne gardent que leurs colonnes. Un flux se
   nomme en place (clic, Entrée ; Échap annule ; vide : sans nom) ; l'adresse A, B et le port aussi,

@@ -6,20 +6,17 @@
 // docs/maquettes/capture-reseau.mjs ; construite par docs/maquettes/build-reseau.mjs en un seul
 // fichier : docs/maquettes/reseau.html. Les plages y sont nommées (Média A et B en ST 2110, une plage
 // « PTZ Plateau » créée à la main) ; les plages, un nouvel émetteur et le plan se modifient ici.
-// PROPOSITIONS (proposition/, à valider avant l'appli) : le plan multicast sans défilement
-// horizontal (deux variantes, sélecteur en bas à droite) et l'onglet PTP d'un switch (suivi du
-// signal). vite.config.ts y fait pointer les pages Multicast et Switchs de l'appli.
+// L'onglet PTP des switchs : la relève de la démo, son historique prolongé à une heure (un écart
+// passager sur Leaf B1 il y a 8 min, pour les seuils et les événements).
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@strata/ui/styles.css';
 import '../src/network.css';
-import './proposition/mq.css';
 import { ContextMenuHost, DialogHost, Toasts, addTranslations, installEscape, installTooltips } from '@strata/ui';
 import { fr } from '../src/fr';
 import { App } from '../src/App';
 import type { Convention, Device, Devices, Emitter, Ess, Faceplate, Flow, IpRange, Mcast, SwitchFull, SwitchSum } from '../src/types';
 import { rangeSpan } from '../src/devfilter';
-import { ptpDetail } from './proposition/ptpdata';
 import captured from './reseau-data.json';
 import faces from './reseau-faces.json';
 
@@ -62,6 +59,36 @@ for (const [k, v] of Object.entries(db)) {
   const [t, i, o] = h[h.length - 1];
   const w = (x: number, k: number) => Math.max(0, Math.round(x * (1 + 0.06 * Math.sin(k / 3) + 0.03 * Math.sin(k * 1.7))));
   (v as { history: [number, number, number][] }).history = Array.from({ length: 60 }, (_, k) => [t - (59 - k) * 10000, w(i, k), w(o, k + 5)]);
+}
+
+// L'onglet PTP : une heure d'historique (la démo n'en a que quelques minutes), recalé sur
+// maintenant ; un écart passager sur Leaf B1 il y a 8 min (au-delà de 500 ns puis de 1 µs).
+type PtpPoint = [number, number, number | null, number, number];
+for (const [k, v] of Object.entries(db)) {
+  const d = v as { hist?: PtpPoint[]; events?: { at: number; port: string; kind: string; value: string }[] } | null;
+  if (!k.endsWith('/ptp') || !d?.hist?.length) continue;
+  const last = d.hist[d.hist.length - 1];
+  const delay = last[2] ?? 412;
+  const seed = k.length;
+  const bump = [180, 520, 1420, 1260, 880, 540, 260, 120, 40];
+  d.hist = Array.from({ length: 360 }, (_, i) => {
+    const at = Date.now() - (359 - i) * 10_000;
+    const j = i - (359 - 48);
+    const o = -4 + 9 * Math.sin(i / 7 + seed) + 4 * Math.sin(i * 1.3) + (k.includes('leaf-b1') && j >= 0 && j < 9 ? bump[j] : 0);
+    const w = 6 + 8 * Math.abs(Math.sin(i * 2.1));
+    return [at, Math.round(o), Math.round(delay + 4 * Math.sin(i / 40 + seed)), Math.round(o - w), Math.round(o + w)];
+  });
+  if (k.includes('leaf-b1')) {
+    const at = (m: number) => Date.now() - m * 1000;
+    d.events = [
+      { at: at(400), port: '', kind: 'ptpoffset', value: 'ok -38' },
+      { at: at(460), port: '', kind: 'ptpoffset', value: 'bad 1420' },
+      { at: at(470), port: '', kind: 'ptpoffset', value: 'warn 520' },
+      ...(d.events ?? []),
+    ];
+    const c = (d as { checks?: { id: string; level: string; args: string[] }[] }).checks?.find((x) => x.id === 'ptp-offset');
+    if (c) [c.level, c.args] = ['bad', ['max 1420 ns · 15 min']];
+  }
 }
 
 // Les plages de la maquette : nommées, les réseaux média ST 2110, une plage créée à la main.
@@ -260,13 +287,6 @@ function route(method: string, url: URL, body: Json): unknown {
       const e = emitter(q.get('device') ?? '');
       const count = Number(q.get('count')) || 1;
       return { count, flows: newFlows(e, Math.min(count, 8), Number(q.get('video')), Number(q.get('audio')), ''), error: null, clash: [], reserve: null };
-    }
-    // Proposition : l'onglet PTP (proposition/Ptp.tsx).
-    const pm = /^\/api\/switches\/([^/]+)\/ptp$/.exec(p);
-    if (pm) {
-      const sw = db[`/api/switches/${pm[1]}`] as SwitchFull | undefined;
-      if (!sw) throw new Refused(404, 'no such switch');
-      return ptpDetail(pm[1], sw, list.switches, (id) => db[`/api/switches/${id}`] as SwitchFull | undefined);
     }
     const key = p + decodeURIComponent(url.search);
     if (key in db) return db[key];

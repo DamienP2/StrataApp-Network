@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::net::Ipv4Addr;
 
 /// Les commandes relevées à chaque passage.
-pub const COMMANDS: [&str; 16] = [
+pub const COMMANDS: [&str; 18] = [
     "show version",
     "show interface",
     "show interface status",
@@ -18,6 +18,8 @@ pub const COMMANDS: [&str; 16] = [
     "show ptp brief",
     "show ptp clock",
     "show ptp parent",
+    "show ptp corrections",
+    "show ptp time-property",
     "show lldp neighbors detail",
     "show mac address-table",
     "show system resources",
@@ -722,6 +724,10 @@ pub struct Ptp {
     pub gm_class: String,
     pub gm_accuracy: String,
     pub gm_priority1: String,
+    pub gm_priority2: String,
+    /// La source du temps du grandmaster (`show ptp time-property` : « 0x20(GPS) »…).
+    pub time_source: String,
+    pub time_traceable: Option<bool>,
     /// L'écart au maître (ns), si un port est esclave.
     pub offset_ns: Option<f64>,
     pub delay_ns: Option<f64>,
@@ -815,8 +821,9 @@ pub fn ptp_refused(text: &str) -> bool {
     l.contains("invalid command") || l.contains("not enabled") || l.contains("feature ptp")
 }
 
-/// `show ptp clock` et `show ptp parent`, avec les ports de `show ptp brief`.
-pub fn ptp(clock: &Value, parent: &Value, ports: Vec<(String, String)>) -> Ptp {
+/// `show ptp clock`, `show ptp parent` et `show ptp time-property`, avec les ports de
+/// `show ptp brief`.
+pub fn ptp(clock: &Value, parent: &Value, time: &Value, ports: Vec<(String, String)>) -> Ptp {
     let ctype = s(clock, &["device-type", "clock-type", "clock_type", "type"]);
     let clock_kind = match ctype.to_ascii_lowercase().as_str() {
         "" | "bc" => "Boundary".to_string(),
@@ -851,6 +858,13 @@ pub fn ptp(clock: &Value, parent: &Value, ports: Vec<(String, String)>) -> Ptp {
         gm_class: s(parent, &["gm-class", "gm-clock-quality-class"]),
         gm_accuracy: s(parent, &["gm-accuracy", "gm-clock-quality-accuracy"]),
         gm_priority1: s(parent, &["gm-priority1"]),
+        gm_priority2: s(parent, &["gm-priority2"]),
+        time_source: s(time, &["time-source", "time_source"]),
+        time_traceable: match s(time, &["time-traceable", "time_traceable"]).as_str() {
+            "1" | "true" | "TRUE" => Some(true),
+            "0" | "false" | "FALSE" => Some(false),
+            _ => None,
+        },
         offset_ns: num(clock, &["offset-from-master", "offset_from_master", "offset"]),
         delay_ns: num(
             clock,
@@ -858,6 +872,32 @@ pub fn ptp(clock: &Value, parent: &Value, ports: Vec<(String, String)>) -> Ptp {
         ),
         ports,
     }
+}
+
+/// Une correction de l'horloge (`show ptp corrections`) : le port esclave, l'heure du switch
+/// (`sup-time`, sert à reconnaître les nouvelles), l'écart corrigé et le délai moyen (ns).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Correction {
+    pub port: String,
+    pub time: String,
+    pub offset: f64,
+    pub delay: Option<f64>,
+}
+
+/// `show ptp corrections` : les dernières corrections (`TABLE_ptp` / `ROW_ptp` : `intf-name`,
+/// `sup-time`, `correction-val`, `mean-path-delay`).
+pub fn corrections(v: &Value) -> Vec<Correction> {
+    all_rows(v)
+        .into_iter()
+        .filter_map(|r| {
+            Some(Correction {
+                port: short_if(&s(r, &["intf-name", "ptp-ifindex", "interface"])),
+                time: s(r, &["sup-time", "sup_time"]),
+                offset: n(r, &["correction-val", "correction_val"])?,
+                delay: n(r, &["mean-path-delay", "mean_path_delay"]),
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -998,6 +1038,8 @@ mod tests {
             "igmp" => include_str!("../tests/fixtures/show_ip_igmp_snooping_groups.json"),
             "mroute" => include_str!("../tests/fixtures/show_ip_mroute.json"),
             "ptp_brief" => include_str!("../tests/fixtures/show_ptp_brief.json"),
+            "ptp_corrections" => include_str!("../tests/fixtures/show_ptp_corrections.json"),
+            "ptp_time" => include_str!("../tests/fixtures/show_ptp_time_property.json"),
             "ptp_brief_columns" => include_str!("../tests/fixtures/show_ptp_brief_columns.json"),
             "ptp_brief_one" => include_str!("../tests/fixtures/show_ptp_brief_one.json"),
             "ptp_clock_old" => include_str!("../tests/fixtures/show_ptp_clock_old.json"),
@@ -1190,8 +1232,15 @@ mod tests {
         let p = ptp(
             &fx("ptp_clock"),
             &fx("ptp_parent"),
+            &fx("ptp_time"),
             ptp_ports(&fx("ptp_brief")),
         );
+        assert_eq!((p.time_source.as_str(), p.time_traceable, p.gm_priority2.as_str()), ("0x20(GPS)", Some(true), "128"));
+        let c = corrections(&fx("ptp_corrections"));
+        assert_eq!(c.len(), 3);
+        assert_eq!((c[2].port.as_str(), c[2].offset, c[2].delay), ("Eth1/49", -640.0, Some(414.0)));
+        assert_eq!(c[0].time, "Tue Dec 15 17:20:41 2026 702517");
+        assert!(corrections(&serde_json::json!({"ptp-end": "PTP-END"})).is_empty());
         assert_eq!((p.status.as_str(), p.clock.as_str(), p.domain.as_str()), ("on", "Boundary", "127"));
         assert_eq!(p.grandmaster, "ec:46:70:ff:fe:00:1a:2b");
         assert_eq!((p.gm_class.as_str(), p.parent.as_str(), p.steps), ("6", "00:3a:9c:ff:fe:21:00:01", Some(2)));
@@ -1229,11 +1278,11 @@ mod tests {
         assert!(ptp_refused("% Invalid command at '^' marker."));
         assert!(!ptp_refused(text));
         // Les noms d'avant.
-        let p = ptp(&fx("ptp_clock_old"), &fx("ptp_parent_old"), vec![]);
+        let p = ptp(&fx("ptp_clock_old"), &fx("ptp_parent_old"), &Value::Null, vec![]);
         assert_eq!((p.domain.as_str(), p.offset_ns, p.delay_ns), ("0", Some(35.0), Some(120.0)));
         assert_eq!((p.grandmaster.as_str(), p.gm_class.as_str(), p.parent.as_str()), ("ec:46:70:ff:fe:00:1a:2b", "7", "00:3a:9c:ff:fe:21:00:01"));
         // Rien de lu : ni « on » ni ports.
-        assert_eq!(ptp(&Value::Null, &Value::String("% Invalid command".into()), vec![]).status, "");
+        assert_eq!(ptp(&Value::Null, &Value::String("% Invalid command".into()), &Value::Null, vec![]).status, "");
     }
 
     #[test]

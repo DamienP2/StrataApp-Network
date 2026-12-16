@@ -1065,15 +1065,32 @@ impl World {
             "show ptp brief" => self.ptp_brief(sw),
             // Les champs de NX-OS 10.x (`show ptp clock | json`, `show ptp parent | json`).
             "show ptp clock" => {
-                json!({"clock-id": format!("00:3a:9c:ff:fe:21:{}", &sw.host[7..].replace('.', "")), "domain-id": "127", "num-ports": "15",
+                json!({"clock-id": format!("00:3a:9c:ff:fe:21:00:{:02x}", sw.host.rsplit('.').next().and_then(|o| o.parse::<u8>().ok()).unwrap_or(0)), "domain-id": "127", "num-ports": "15",
                 "priority1": if sw.role == Role::Spine { "100" } else { "128" }, "priority2": "128", "class": "248", "accuracy": "254",
-                "offset-from-master": format!("{}", (-8.0 + 3.0 * (self.secs() / 7.0).sin()).round()), "mean-path-delay-to-master": "412",
+                "offset-from-master": format!("{}", self.ptp_offset(sw, self.secs()).round()),
+                "mean-path-delay-to-master": format!("{}", (if sw.role == Role::Spine { 236.0 } else { 412.0 } + 4.0 * (self.secs() / 90.0).sin()).round()),
                 "steps-removed": if sw.role == Role::Spine { "1" } else { "2" }, "device-type": "bc", "encap": "l3", "clock-state": "Locked"})
             }
             "show ptp parent" => {
-                json!({"clock-id": if sw.role == Role::Spine { "ec:46:70:ff:fe:00:1a:2b" } else { "00:3a:9c:ff:fe:21:00:01" }, "port-num": "1",
+                json!({"clock-id": if sw.role == Role::Spine { "ec:46:70:ff:fe:00:1a:2b" } else if sw.net == N::A { "00:3a:9c:ff:fe:21:00:02" } else { "00:3a:9c:ff:fe:21:00:03" }, "port-num": "1",
                 "gm-id": "ec:46:70:ff:fe:00:1a:2b", "gm-class": "6", "gm-accuracy": "33", "gm-scaled-log-variance": "20061",
                 "gm-priority1": "128", "gm-priority2": "128", "obs-parent-offset": "N/A", "obs-parent-clk-phase-chg": "N/A"})
+            }
+            // Les dernières corrections (une par seconde, les plus récentes d'abord).
+            "show ptp corrections" => {
+                let now = self.secs().floor();
+                let slave = if sw.role == Role::Spine { "Eth1/36" } else { "Eth1/49" };
+                let rows: Vec<Value> = (0..10)
+                    .map(|k| {
+                        let t = now - k as f64;
+                        json!({"intf-name": slave, "sup-time": format!("Tue Dec 15 17:{:02}:{:02} 2026 {:06}", (t as u64 / 60) % 60, t as u64 % 60, (t as u64 * 7919) % 1_000_000),
+                               "correction-val": format!("{}", self.ptp_offset(sw, t).round()), "mean-path-delay": "412"})
+                    })
+                    .collect();
+                json!({"ptp-header": "PTP past corrections", "TABLE_ptp": {"ROW_ptp": rows}, "ptp-end": "PTP-END"})
+            }
+            "show ptp time-property" => {
+                json!({"current-utc-offset-valid": "1", "current-utc-offset": "37", "leap-59": "0", "leap-61": "0", "time-traceable": "1", "freq-traceable": "1", "ptp-timescale": "1", "time-source": "0x20(GPS)"})
             }
             "show lldp neighbors detail" => self.lldp(sw),
             "show ip dhcp snooping binding" => self.snooping(sw),
@@ -1093,6 +1110,19 @@ impl World {
             _ => return Err(format!("% Invalid command: {c}")),
         };
         Ok(v.to_string())
+    }
+
+    /// L'écart au maître simulé (ns) à l'instant `t` (s) : quelques ns, et sur Leaf B1 un écart
+    /// passager toutes les 30 min (au-delà de 500 ns puis de 1 µs, une minute et demie), pour
+    /// montrer les seuils et les événements de l'onglet PTP.
+    fn ptp_offset(&self, sw: &Sw, t: f64) -> f64 {
+        let base = -6.0 + 9.0 * (t / 7.0 + sw.ports as f64).sin() + 4.0 * (t * 1.3).sin();
+        if sw.id != "leaf-b1" {
+            return base;
+        }
+        let k = (t % 1800.0 - 120.0) / 10.0;
+        let bump = [180.0, 520.0, 1420.0, 1260.0, 880.0, 540.0, 260.0, 120.0, 40.0];
+        base + if (0.0..9.0).contains(&k) { bump[k as usize] } else { 0.0 }
     }
 
     fn version(&self, sw: &Sw) -> Value {

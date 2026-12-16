@@ -2,7 +2,8 @@
 // (rayures pour un trunk), vides si le lien est coupé ; la légende des VLAN met leurs ports en
 // avant. Un clic sur une cage ouvre la fiche du port. Ce n'est qu'une représentation : elle prend
 // toute la largeur (les cages s'élargissent, chaque bloc selon son nombre de colonnes), avec une
-// taille minimale, puis un défilement sur un écran étroit.
+// taille minimale, puis un défilement sur un écran étroit. Avec `ptp` (l'onglet PTP), les cages
+// prennent la couleur de leur état PTP et la légende compte les ports par état.
 import { useState } from 'react';
 import { t } from '@strata/ui';
 import { groups, place, portFill, portVlans, vlanColor, type PortVlans } from './face';
@@ -32,7 +33,12 @@ function tip(p: Port | undefined, name: string, v: PortVlans, vlans: Vlan[], med
     .join('\n');
 }
 
-export function Faceplate({ face, ports, vlans, sel, onPort, media }: { face: Face; ports: Port[]; vlans: Vlan[]; sel: string | null; onPort: (name: string) => void; media?: string }) {
+/** La couleur de chaque état PTP sur la façade. */
+export const PTP_FILL: Record<string, string> = { Slave: 'var(--pvw)', Master: 'var(--accent)', Passive: 'var(--nw-grey)', Listening: 'var(--warn)', Uncalibrated: 'var(--warn)', 'Pre-master': 'var(--warn)', Faulty: 'var(--live)' };
+const PTP_ORDER = ['Slave', 'Master', 'Passive', 'Listening', 'Uncalibrated', 'Pre-master', 'Faulty', 'Disabled'];
+
+export function Faceplate({ face, ports, vlans, sel, onPort, media, ptp }: { face: Face; ports: Port[]; vlans: Vlan[]; sel: string | null; onPort: (name: string) => void; media?: string; ptp?: boolean }) {
+  const [hs, setHs] = useState<string | null>(null);
   const [hi, setHi] = useState<number | null>(null);
   const byName = new Map(ports.map((p) => [p.name, p]));
   const info = (name: string) => portVlans(name, byName.get(name)?.vlan ?? '', vlans);
@@ -47,12 +53,13 @@ export function Faceplate({ face, ports, vlans, sel, onPort, media }: { face: Fa
     const p = byName.get(name);
     const v = info(name);
     const off = !p || !p.up;
-    const dim = hi !== null && !v.vlans.includes(hi);
-    const cls = ['nw-fp-cage', off ? 'off' : '', v.mode === 'trunk' && !off ? 't' : '', dim ? 'dim' : '', sel === name ? 'sel' : '', mini ? 'mini' : '', p && (p.state === 'err' || p.state === 'warn') ? p.state : '']
+    const dim = ptp ? hs !== null && (p?.ptp || '') !== hs : hi !== null && !v.vlans.includes(hi);
+    const fill = ptp ? PTP_FILL[p?.ptp ?? ''] : portFill(v.vlans) || undefined;
+    const cls = ['nw-fp-cage', off || (ptp && !fill) ? 'off' : '', v.mode === 'trunk' && !off && !ptp ? 't' : '', dim ? 'dim' : '', sel === name ? 'sel' : '', mini ? 'mini' : '', p && (p.state === 'err' || p.state === 'warn') ? p.state : '']
       .filter(Boolean)
       .join(' ');
     return (
-      <div key={name} className={cls} style={off ? undefined : { background: portFill(v.vlans) || undefined }} title={tip(p, name, v, vlans, media)} onClick={() => onPort(name)}>
+      <div key={name} className={cls} style={off ? undefined : { background: fill }} title={ptp ? [name, p?.device, p?.ptp ? `PTP ${p.ptp}` : t('No PTP')].filter(Boolean).join('\n') : tip(p, name, v, vlans, media)} onClick={() => onPort(name)}>
         {!mini && label}
       </div>
     );
@@ -105,7 +112,15 @@ export function Faceplate({ face, ports, vlans, sel, onPort, media }: { face: Fa
       </div>
       <div className="nw-fp-foot">
         <div className="nw-fp-legend">
-          {shown.map((v) => (
+          {ptp &&
+            PTP_ORDER.filter((st) => ports.some((p) => p.up && p.ptp === st)).map((st) => (
+              <button key={st} type="button" className={`nw-fp-v ${hs === st ? 'on' : ''}`} onClick={() => setHs(hs === st ? null : st)}>
+                <i style={{ background: PTP_FILL[st] ?? 'transparent', boxShadow: PTP_FILL[st] ? undefined : 'inset 0 0 0 1px var(--line-2)' }} />
+                <span>{st}</span>
+                <small className="nw-mono">{ports.filter((p) => p.up && p.ptp === st).length}</small>
+              </button>
+            ))}
+          {!ptp && shown.map((v) => (
             <button key={v.id} type="button" className={`nw-fp-v ${hi === v.id ? 'on' : ''}`} onClick={() => setHi(hi === v.id ? null : v.id)}>
               <i style={{ background: vlanColor(v.id) }} />
               <span className="nw-mono">{v.id}</span>

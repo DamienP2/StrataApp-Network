@@ -1,11 +1,12 @@
 // La page Switchs : les Cisco Nexus relevés en SSH, leur façade, leurs ports, leurs groupes
-// multicast, leurs VLAN, leur PTP et leur journal ; leur configuration en lecture seule.
+// multicast, leurs VLAN, leur PTP (suivi du signal : Ptp.tsx) et leur journal ; leur configuration en lecture seule.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FileText, Search } from 'lucide-react';
 import { Empty, Field, Modal, Segmented, confirmDialog, t, toast } from '@strata/ui';
 import { api } from './api';
 import { friendly } from './errors';
 import { Faceplate } from './Faceplate';
+import { PtpMonitor } from './Ptp';
 import { usePoll } from './poll';
 import { ESS_LABEL } from './plan';
 import { SECTIONS, configSections, filterBlocks, portRanges } from './swconfig';
@@ -37,6 +38,10 @@ function eventText(e: SwEvent): string {
       return t('PTP: new grandmaster {id}', { id: e.value });
     case 'lost':
       return t('Switch unreachable');
+    case 'ptpoffset':
+      return t('PTP: offset {v} ns', { v: e.value.split(' ')[1] ?? '' });
+    case 'ptpclock':
+      return t('PTP: clock {s}', { s: e.value });
     case 'back':
       return t('Switch reachable');
     case 'shut':
@@ -249,48 +254,7 @@ function SwitchView({
         </tbody>
       </table>
     );
-  if (tab === 'ptp') {
-    const dev = (name: string) => s.ports.find((p) => p.name === name)?.device ?? '';
-    body = (
-      <>
-        {ptp.status !== 'on' && ptp.status !== '' && (
-          <div className="nw-line" title={ptp.unread.join('\n') || undefined}>
-            <Dot tone={ptp.status === 'off' ? undefined : 'warn'} />
-            {ptp.status === 'off' ? t('PTP disabled on this switch') : `${t('Unreadable')} · ${ptp.unread[0] ?? ''}`}
-          </div>
-        )}
-        <table>
-          <thead>
-            <tr>
-              <th>Port</th>
-              <th>{t('Device')}</th>
-              <th>{t('State')}</th>
-              <th>Offset</th>
-              <th>{t('Delay')}</th>
-              <th>{t('Domain')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {s.ptpPorts.map(([name, state]) => {
-              const slave = state.toLowerCase() === 'slave';
-              return (
-                <tr key={name}>
-                  <td className="nw-mono">{name}</td>
-                  <td>{dev(name)}</td>
-                  <td>
-                    <PtpCell state={state} ptp={ptp} />
-                  </td>
-                  <td className="nw-mono">{slave && ptp.offset !== null ? `${ptp.offset} ns` : '—'}</td>
-                  <td className="nw-mono">{slave && ptp.delay !== null ? `${ptp.delay} ns` : '—'}</td>
-                  <td className="nw-mono">{ptp.domain ?? '—'}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </>
-    );
-  }
+  if (tab === 'ptp') body = <PtpMonitor id={s.id} device={(n) => s.ports.find((p) => p.name === n)?.device ?? ''} />;
   if (tab === 'log')
     body = (
       <table>
@@ -351,9 +315,9 @@ function SwitchView({
         <Kpi label="PTP" value={<span className="nw-kpi-text">{ptpText}</span>} />
         <Kpi label={t('CPU · Temp.')} value={s.cpu !== null ? `${Math.round(s.cpu)} %` : '—'} unit={s.temp !== null ? `${Math.round(s.temp)} °C` : undefined} />
       </div>
-      {s.faceplate && s.ports.length > 0 && <Faceplate face={s.faceplate} ports={s.ports} vlans={s.vlans ?? []} sel={port} onPort={onPort} media={s.st2110 ? s.net : undefined} />}
+      {s.faceplate && s.ports.length > 0 && <Faceplate face={s.faceplate} ports={s.ports} vlans={s.vlans ?? []} sel={port} onPort={onPort} media={s.st2110 ? s.net : undefined} ptp={tab === 'ptp' && ptp.status === 'on'} />}
       {tab === '2110' && s.st2110 && <St2110 id={s.id} />}
-      {body && <div className="nw-card">{body}</div>}
+      {body && (tab === 'ptp' ? body : <div className="nw-card">{body}</div>)}
     </>
   );
 }

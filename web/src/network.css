@@ -430,3 +430,53 @@ a.st-btn { text-decoration: none; }
 .nw-cv-ask table { width: 100%; border-collapse: collapse; }
 .nw-cv-ask td { padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .nw-cv-ask td.nw-mono { text-align: right; color: var(--text-2); width: 60px; }
+
+/* Switch › PTP (Ptp.tsx) : grandmaster, horloge, parent, courbes, ports, A et B, contrôles. */
+.nw-ptp { display: flex; flex-direction: column; }
+.nw-ptp-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 16px 0; }
+.nw-ptp-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin: 14px 16px 0; align-items: start; }
+.nw-ptp-3 > .nw-card, .nw-ptp-2 > .nw-card { margin: 0; }
+@media (max-width: 1100px) { .nw-ptp-3, .nw-ptp-2 { grid-template-columns: minmax(0, 1fr); } }
+.nw-box > header { display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 42px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 13px; }
+.nw-box > header.nw-boxsub { border-top: 1px solid var(--line); height: 36px; font-size: 12.5px; }
+.nw-stats { font-size: 11.5px; font-weight: 400; color: var(--text-3); }
+.nw-pkv { display: flex; align-items: center; gap: 10px; padding: 7px 14px; border-bottom: 1px solid var(--line); font-size: 12.5px; min-width: 0; }
+.nw-pkv:last-child { border-bottom: 0; }
+.nw-pkv > span { color: var(--text-3); flex: none; }
+.nw-pkv > b { margin-left: auto; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.nw-pkv > b.nw-mono { font-size: 12px; }
+.nw-liml { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 400; color: var(--text-3); }
+.nw-liml i { width: 14px; height: 0; border-top: 1.5px dashed; display: inline-block; }
+.nw-liml i.warn { border-color: var(--warn); }
+.nw-liml i.bad { border-color: var(--live); margin-left: 6px; }
+.nw-chart { position: relative; padding: 8px 10px 4px; }
+.nw-chart svg { display: block; width: 100%; height: 150px; }
+.nw-chart .nw-curve { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.nw-chart .nw-band { fill: color-mix(in srgb, var(--accent) 16%, transparent); stroke: none; }
+.nw-chart .nw-grid line { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.nw-chart text { font: 10px var(--mono); fill: var(--text-3); text-anchor: end; }
+.nw-chart text.nw-axis.start { text-anchor: start; }
+.nw-chart .nw-lim line { stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
+.nw-chart .nw-lim.warn line { stroke: var(--warn); }
+.nw-chart .nw-lim.bad line { stroke: var(--live); }
+.nw-chart .nw-cross line { stroke: var(--text-3); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.nw-chart .nw-cross circle { fill: var(--accent); stroke: var(--panel); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.nw-ctip { position: absolute; top: 6px; transform: translateX(-50%); background: var(--panel-3); border: 1px solid var(--line-2); border-radius: 6px; padding: 3px 8px; font-size: 11.5px; display: flex; gap: 8px; pointer-events: none; white-space: nowrap; }
+.nw-tag.nw-ps.slave { color: var(--text); background: color-mix(in srgb, var(--pvw) 22%, transparent); }
+.nw-tag.nw-ps.master { color: var(--text); background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.nw-tag.nw-ps.disabled { color: var(--text-3); background: none; box-shadow: inset 0 0 0 1px var(--line-2); }
+.nw-tag.nw-ps.listening, .nw-tag.nw-ps.uncalibrated, .nw-tag.nw-ps.pre-master { color: var(--nw-warn-text); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.nw-tag.nw-ps.faulty { color: var(--nw-bad-text); background: var(--live-soft); }
+.nw-cl small { display: block; margin-top: 3px; white-space: normal; }
+.nw-cmdc, .nw-w1 { width: 1%; }
+.nw-cmdc { text-align: right; }
+
+/* Multicast : une essence par colonne, l'adresse A (et le port) au-dessus de B. */
+.nw-plan td.nw-stack { padding-top: 5px; padding-bottom: 5px; line-height: 19px; }
+.nw-plan td.nw-stack > div { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.nw-plan td.nw-stack > div > .nw-ed { flex: none; }
+.nw-plan td.nw-stack .nw-port { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nw-plan td.nw-stack .nw-dot { margin-left: 2px; flex: none; }
+.nw-plan td.nw-stack .nw-pn, .nw-plan td.nw-stack .nw-manual { margin-left: 2px; }
+.nw-plan.nw-fixed td.nw-stack .nw-ipin { width: 15ch; height: 22px; }
+.nw-plan.nw-fixed td.nw-stack .nw-portin { width: 7ch; height: 22px; }

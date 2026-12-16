@@ -220,6 +220,16 @@ pub struct SwState {
     /// Les commandes dont la réponse n'a pas pu être lue (la commande, la raison) : refusées, pas
     /// en JSON, ou des lignes au format inconnu. Notées dans le journal du service.
     pub unread: BTreeMap<String, String>,
+    /// L'historique PTP, une heure : (instant, écart au maître, délai moyen, écart min et max vus
+    /// depuis la relève d'avant, corrections comprises).
+    #[serde(skip)]
+    pub ptp_hist: VecDeque<PtpPoint>,
+    /// Depuis quand chaque port PTP est dans son état (ms).
+    #[serde(skip)]
+    pub ptp_since: HashMap<String, u64>,
+    /// Les corrections déjà vues (`sup-time`).
+    #[serde(skip)]
+    ptp_seen: HashSet<String>,
     /// Les débits de chaque port (instant, entrée, sortie), la dernière heure.
     #[serde(skip)]
     pub hist: HashMap<String, VecDeque<(u64, u64, u64)>>,
@@ -253,10 +263,82 @@ impl SwState {
     }
 }
 
+/// Un point de l'historique PTP : instant, écart, délai, écart min et max (ns).
+pub type PtpPoint = (u64, f64, Option<f64>, f64, f64);
+
+/// Les seuils de l'écart au maître (ns) : au-delà de 500 ns, à surveiller (guide PTP Cisco IP
+/// Fabric for Media : corrections sous 500 ns en régime établi) ; au-delà de 1 µs, un problème
+/// (SMPTE ST 2059-2 : équipements alignés à 1 µs).
+pub const PTP_WARN_NS: f64 = 500.0;
+pub const PTP_BAD_NS: f64 = 1000.0;
+
+/// ok, warn, bad selon l'écart au maître.
+pub fn ptp_level(o: f64) -> &'static str {
+    if o.abs() > PTP_BAD_NS {
+        "bad"
+    } else if o.abs() > PTP_WARN_NS {
+        "warn"
+    } else {
+        "ok"
+    }
+}
+
 /// Une sortie de commande lue en JSON (NX-OS écrit parfois une ligne avant).
 pub fn json_of(text: &str) -> Option<Value> {
     let i = text.find('{')?;
     serde_json::from_str(text[i..].trim()).ok()
+}
+
+/// Le suivi PTP d'une relève : l'historique (l'écart et le délai de `show ptp clock`, l'écart
+/// min et max des corrections nouvelles), depuis quand chaque port est dans son état, et les
+/// événements (un seuil franchi, l'état de l'horloge qui change).
+fn ptp_follow(st: &mut SwState, prev: &SwState, corr: &[nxos::Correction], now: u64, events: &mut Vec<Event>) {
+    st.ptp_hist = prev.ptp_hist.clone();
+    st.ptp_since = st
+        .ptp
+        .ports
+        .iter()
+        .map(|(p, s)| {
+            let same = prev.ptp.ports.iter().any(|(x, y)| x == p && y == s);
+            (p.clone(), if same { prev.ptp_since.get(p).copied().unwrap_or(now) } else { now })
+        })
+        .collect();
+    let fresh: Vec<&nxos::Correction> = corr
+        .iter()
+        .filter(|c| c.time.is_empty() || !prev.ptp_seen.contains(&c.time))
+        .collect();
+    st.ptp_seen = corr.iter().map(|c| c.time.clone()).collect();
+    let slave = st.ptp.ports.iter().any(|(_, s)| s == "Slave");
+    let offset = st.ptp.offset_ns.or_else(|| fresh.first().map(|c| c.offset));
+    if let (true, Some(o)) = (slave, offset) {
+        let all = fresh.iter().map(|c| c.offset).chain([o]);
+        let lo = all.clone().fold(f64::INFINITY, f64::min);
+        let hi = all.fold(f64::NEG_INFINITY, f64::max);
+        let delay = st.ptp.delay_ns.or_else(|| fresh.first().and_then(|c| c.delay));
+        let worst = if lo.abs() > hi.abs() { lo } else { hi };
+        let was = prev.ptp_hist.back().map(|p| ptp_level(if p.3.abs() > p.4.abs() { p.3 } else { p.4 }));
+        let lvl = ptp_level(worst);
+        if was.is_some_and(|w| w != lvl) {
+            events.push(Event {
+                at: now,
+                port: String::new(),
+                kind: "ptpoffset".into(),
+                value: format!("{lvl} {worst:.0}"),
+            });
+        }
+        st.ptp_hist.push_back((now, o, delay, lo, hi));
+    }
+    while st.ptp_hist.front().is_some_and(|p| now.saturating_sub(p.0) > 3_600_000) {
+        st.ptp_hist.pop_front();
+    }
+    if !prev.ptp.state.is_empty() && !st.ptp.state.is_empty() && prev.ptp.state != st.ptp.state {
+        events.push(Event {
+            at: now,
+            port: String::new(),
+            kind: "ptpclock".into(),
+            value: st.ptp.state.clone(),
+        });
+    }
 }
 
 fn port_index(name: &str) -> (u32, u32, u32) {
@@ -412,7 +494,13 @@ pub fn assemble(out: &HashMap<&str, Value>, prev: &SwState, now: u64) -> SwState
     }
     st.ports = ports;
     st.groups = groups;
-    st.ptp = nxos::ptp(get("show ptp clock"), get("show ptp parent"), ptp_list);
+    st.ptp = nxos::ptp(
+        get("show ptp clock"),
+        get("show ptp parent"),
+        get("show ptp time-property"),
+        ptp_list,
+    );
+    ptp_follow(&mut st, prev, &nxos::corrections(get("show ptp corrections")), now, &mut events);
     // Ce qui n'a pas pu être lu : une réponse qui n'est pas du JSON (le texte gardé), des lignes
     // de `show ptp brief` sans port ou sans état.
     for c in nxos::COMMANDS {
@@ -946,6 +1034,33 @@ mod tests {
         assert!(kinds.contains(&("down", "Eth1/1", "")));
         assert!(kinds.contains(&("errors", "Eth1/9", "1896")));
         assert_eq!(st2.hist["Eth1/9"].len(), 2);
+    }
+
+    /// L'historique PTP, depuis quand chaque port est dans son état, un seuil franchi, les contrôles.
+    #[test]
+    fn ptp_is_followed() {
+        let mut out = fx();
+        let a = assemble(&out, &SwState::default(), 1_000_000);
+        // L'écart de `show ptp clock`, le min et le max des corrections nouvelles.
+        assert_eq!(a.ptp_hist.len(), 1);
+        let p = a.ptp_hist[0];
+        assert_eq!((p.1, p.2, p.3, p.4), (-8.0, Some(412.0), -640.0, 23.0));
+        assert_eq!(a.ptp_since["Eth1/49"], 1_000_000);
+        // Les mêmes corrections (déjà vues), un écart de 1,2 µs : un problème, dit une fois.
+        let mut clock = out["show ptp clock"].clone();
+        clock["offset-from-master"] = serde_json::json!("1200");
+        out.insert("show ptp clock", clock);
+        let b = assemble(&out, &a, 1_010_000);
+        assert_eq!(b.ptp_hist.len(), 2);
+        assert_eq!((b.ptp_hist[1].3, b.ptp_hist[1].4), (1200.0, 1200.0));
+        assert!(b.log.iter().any(|e| e.kind == "ptpoffset" && e.value == "bad 1200"));
+        assert_eq!(b.ptp_since["Eth1/49"], 1_000_000);
+        let lvl = |id: &str| crate::ptp::checks(&b, &[], 1_010_000).into_iter().find(|c| c.id == id).map(|c| c.level);
+        assert_eq!((lvl("ptp-offset"), lvl("ptp-gm"), lvl("ptp-source"), lvl("ptp-domain")), (Some("bad"), Some("ok"), Some("ok"), Some("ok")));
+        // Une heure plus tard, les premiers points sont partis.
+        let c = assemble(&out, &b, 1_000_000 + 3_600_000 + 5_000);
+        assert_eq!(c.ptp_hist.len(), 2);
+        assert_eq!(c.ptp_hist[0].0, 1_010_000);
     }
 
     #[test]
