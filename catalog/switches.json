@@ -77,6 +77,44 @@
    ]
   },
   {
+   "id": "cisco-n9k-c93240yc-fx2",
+   "vendor": "Cisco",
+   "model": "Nexus 93240YC-FX2",
+   "part": "N9K-C93240YC-FX2",
+   "match": [
+    "93240YC-FX2"
+   ],
+   "source": "https://www.cisco.com/c/en/us/td/docs/switches/datacenter/nexus9000/hw/n93240ycfx2_hig/guide/b_n93240YC-FX2_nxos_hardware_installation_guide/b_n93240YC-FX2_nxos_hardware_installation_guide_chapter_01.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/N9K-C93240YC-FX2.yaml",
+   "verified": {
+    "ports": true,
+    "layout": true
+   },
+   "driver": true,
+   "blocks": [
+    {
+     "type": "SFP28",
+     "name": "Ethernet1/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 3,
+     "order": "col",
+     "group": 24
+    },
+    {
+     "type": "QSFP28",
+     "name": "Ethernet1/{n}",
+     "from": 49,
+     "count": 12,
+     "rows": 3,
+     "order": "col",
+     "group": 3,
+     "uplink": true
+    }
+   ],
+   "note": "1,2 RU, trois rangées : 1 en haut, 2 au milieu, 3 en bas, puis 4… (tableau des ports du guide d'installation Cisco, image NetBox). mgmt0 (RJ-45 et SFP), console et USB à droite, non dessinés."
+  },
+  {
    "id": "cisco-n9k-c93108tc-fx3p",
    "vendor": "Cisco",
    "model": "Nexus 93108TC-FX3P",

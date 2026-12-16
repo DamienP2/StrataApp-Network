@@ -610,7 +610,7 @@ impl World {
             (N::A, "A", "spine-a", "leaf-a1"),
             (N::B, "B", "spine-b", "leaf-b1"),
         ] {
-            let mut leaf = vec![Plug::None; 54];
+            let mut leaf = vec![Plug::None; if side == "A" { 54 } else { 60 }];
             let mut k = 0;
             for (i, d) in DEVICES.iter().enumerate() {
                 if d.kind == "clk"
@@ -656,8 +656,9 @@ impl World {
                 host: leaf_ip,
                 net,
                 role: Role::Leaf,
-                model: "C93180YC-FX3",
-                ports: 54,
+                // Le Leaf B1 : un 93240YC-FX2, ses 48 ports sur trois rangées.
+                model: if side == "A" { "C93180YC-FX3" } else { "C93240YC-FX2" },
+                ports: if side == "A" { 54 } else { 60 },
                 big: 49,
                 small_speed: 25_000_000_000,
                 plugs: leaf,

@@ -142,12 +142,12 @@ pris est réservé à l'équipement. Exemple : ID 30, flux 150 → Audio 2 F 300
 
 ## Catalogue des façades
 
-`catalog/switches.json` (lu à la compilation) : 23 modèles courants en régie (Cisco Nexus et
+`catalog/switches.json` (lu à la compilation) : 24 modèles courants en régie (Cisco Nexus et
 Catalyst, Arista, Juniper EX, Netgear AV M4250 / M4300 / M4350, Aruba CX), chacun avec ses blocs
 de ports dans l'ordre de la façade (type, nom des interfaces, numéros, rangées, ordre colonne ou
 rangée, groupes, uplink, module facultatif), la fiche du constructeur et la source des ports
 (NetBox device-type library, ou la fiche). `verified.ports` : nombre, type et noms vérifiés à la
-source ; `verified.layout` : rangées et ordre vus sur une image de la façade (Nexus 93180YC-FX/FX3,
+source ; `verified.layout` : rangées et ordre vus sur une image de la façade (Nexus 93180YC-FX/FX3, 93240YC-FX2 sur trois rangées,
 93108TC-FX3P, 9348GC-FXP, 9336C-FX2, Catalyst 9300-48P, 9200L-48P-4X, Arista 7050SX3-48YC8,
 7050CX3-32S) ; les autres sont marqués « ≈ ». Le modèle est reconnu d'après le texte que le switch
 donne (`show version`, plus tard sysDescr / LLDP) : la plus longue correspondance, non suivie d'une

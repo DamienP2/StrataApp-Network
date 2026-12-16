@@ -423,6 +423,7 @@ mod tests {
         assert_eq!(id(&["Nexus 93180YC-FX3"]), Some("cisco-n9k-c93180yc-fx3"));
         assert_eq!(id(&["Nexus9000 C93180YC-FX Chassis"]), Some("cisco-n9k-c93180yc-fx"));
         assert_eq!(id(&["Nexus 9336C-FX2"]), Some("cisco-n9k-c9336c-fx2"));
+        assert_eq!(id(&["Nexus9000 C93240YC-FX2 Chassis"]), Some("cisco-n9k-c93240yc-fx2"));
         assert_eq!(id(&["", "M4250-40G8XF-PoE+ 40x1G PoE+ 960W and 8xSFP+ Managed Switch, 13.0.4.26"]), Some("netgear-m4250-40g8xf-poe-plus"));
         assert_eq!(id(&["GSM4248UX"]), Some("netgear-m4250-40g8xf-poe-plus-plus"));
         assert_eq!(id(&["Aruba JL659A 6300M 48SR5 CL6 PoE 4SFP56 Swch FL.10.13"]), Some("aruba-cx-6300m-jl659a"));
@@ -450,6 +451,19 @@ mod tests {
         assert_eq!(b[0].slots[0].port.as_deref(), Some("Eth1/1"));
         let s50 = &b[1].slots[1];
         assert_eq!((s50.label.as_str(), s50.port.as_deref(), s50.subs.len()), ("50", None, 4));
+    }
+
+    #[test]
+    fn a_nexus_on_three_rows() {
+        let mut p = eth(1, 48, 25_000_000_000);
+        p.extend(eth(49, 60, 100_000_000_000));
+        let f = of(&["Nexus 93240YC-FX2"], &p);
+        let b = &f.units[0].blocks;
+        assert_eq!(f.verified, Some(Verified { ports: true, layout: true }));
+        assert_eq!((b.len(), b[0].rows, b[0].order.as_str(), b[0].slots.len(), b[0].group), (2, 3, "col", 48, 24));
+        assert_eq!((b[1].rows, b[1].slots.len(), b[1].uplink), (3, 12, true));
+        assert_eq!(b[0].slots[2].port.as_deref(), Some("Eth1/3"));
+        assert_eq!(b[1].slots[11].port.as_deref(), Some("Eth1/60"));
     }
 
     #[test]
