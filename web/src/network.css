@@ -53,10 +53,11 @@ body { background: var(--bg); }
 .nw-card.nw-wide { overflow: clip; min-width: min-content; }
 .nw-card.nw-wide > table { width: 100%; }
 /* Le tableau des IP tient dans la largeur : noms, types, ports et étiquettes passent à la ligne. */
-.nw-app .nw-devs td { white-space: normal; padding-left: 8px; padding-right: 8px; }
-.nw-app .nw-devs th { padding-left: 8px; padding-right: 8px; white-space: normal; }
+.nw-app .nw-devs td { white-space: normal; padding-left: 6px; padding-right: 6px; }
+.nw-app .nw-devs th { padding-left: 6px; padding-right: 6px; white-space: normal; }
 .nw-devs .nw-st, .nw-devs .nw-ipl, .nw-devs .nw-ports, .nw-devs .nw-freeip { flex-wrap: wrap; }
-.nw-devs .nw-mono, .nw-devs .nw-name, .nw-devs .nw-muted { white-space: nowrap; }
+.nw-devs .nw-mono { white-space: nowrap; }
+.nw-devs td > .nw-mono.nw-muted { font-size: 12px; }
 .nw-devs .nw-lead .nw-st { flex-wrap: nowrap; }
 .nw-app .nw-devs th:not(.nw-lead) { position: relative; padding-right: 22px; }
 .nw-devs th .nw-fbtn { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); margin: 0; }
@@ -396,7 +397,7 @@ a.st-btn { text-decoration: none; }
 .nw-ck-c { width: 1%; white-space: nowrap; text-align: right; }
 .nw-cmd { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text-2); font-size: 11.5px; cursor: pointer; }
 .nw-cmd:hover { color: var(--text); }
-.nw-card.nw-fit { width: max-content; max-width: calc(100% - 32px); overflow-x: auto; }
+.nw-card.nw-full { overflow-x: auto; }
 
 /* Réglages › Convention multicast (Convention.tsx), en cadre dans le Core */
 .nw-embed { min-height: 100vh; padding: 20px 24px; background: var(--bg); overflow-y: auto; }

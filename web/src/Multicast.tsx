@@ -218,9 +218,10 @@ export function Multicast({ me }: { me: Me }) {
   );
 }
 
-/** Les largeurs des colonnes d'un plan (px) : fixes, quel que soit le contenu. Une colonne par
- * essence (A au-dessus de B) et un nom étroit (« … », en entier en infobulle) : le plan complet
- * tient sans défilement à 1280 px, ou à côté d'un panneau de 700 px. */
+/** Les largeurs des colonnes d'un plan (px), quel que soit le contenu : N°, nom étroit (« … », en
+ * entier en infobulle) et menu fixes ; les essences (A au-dessus de B) se partagent le reste de la
+ * largeur, au moins `ess` chacune : le plan complet tient sans défilement à 1280 px, ou à côté
+ * d'un panneau de 700 px. */
 const W = { n: 60, name: 110, ess: 164, act: 36 };
 const planWidth = (keys: readonly EssKey[], menu?: boolean) => W.n + W.name + keys.length * W.ess + (menu ? W.act : 0);
 
@@ -230,7 +231,7 @@ function PlanCols({ keys, menu }: { keys: readonly EssKey[]; menu?: boolean }) {
       <col style={{ width: W.n }} />
       <col style={{ width: W.name }} />
       {keys.map((k) => (
-        <col key={k} style={{ width: W.ess }} />
+        <col key={k} />
       ))}
       {menu && <col style={{ width: W.act }} />}
     </colgroup>
@@ -430,8 +431,8 @@ function Plan({
           </a>
         )}
       </div>
-      <div className="nw-card nw-fit">
-        <table className="nw-plan nw-fixed" style={{ width: planWidth(keys, manage) }}>
+      <div className="nw-card nw-full">
+        <table className="nw-plan nw-fixed" style={{ minWidth: planWidth(keys, manage) }}>
           <PlanCols keys={keys} menu={manage} />
           <PlanHead keys={keys} menu={manage} />
           <tbody>
@@ -683,7 +684,7 @@ function FlowDialog({ e, onClose, onDone }: { e: Emitter; onClose: () => void; o
       <EssPick s={s} onChange={setS} />
       {essAny(s) && p && p.flows.length > 0 && (
         <div className="nw-prev">
-          <table className="nw-plan nw-fixed" style={{ width: planWidth(keys) }}>
+          <table className="nw-plan nw-fixed" style={{ minWidth: planWidth(keys) }}>
             <PlanCols keys={keys} />
             <PlanHead keys={keys} />
             <tbody>
