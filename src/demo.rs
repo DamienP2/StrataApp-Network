@@ -855,12 +855,16 @@ impl World {
                         seen,
                         at,
                         mode: Mode::Auto,
+                        // La gestion en réservations DHCP, les réseaux média réglés dans l'équipement.
+                        reserve: matches!(p.net, N::G),
                     }
                 })
                 .collect();
             if d.name == "Encodeur Lyon" {
-                // Un badge choisi à la main.
+                // Une adresse donnée par le DHCP, sans IP fixe.
                 addrs[0].mode = Mode::Dhcp;
+                addrs[0].want.clear();
+                addrs[0].reserve = false;
             }
             inv.devices.push(Device {
                 id: format!("demo{i}"),
@@ -1313,11 +1317,15 @@ impl World {
             c.push_str("ip pim ssm range 232.0.0.0/8\nip igmp snooping\n\n");
         }
         if sw.net != N::G {
-            c.push_str("class-map type qos match-all PTP\n  match dscp 46\npolicy-map type qos ST2110-IN\n  class PTP\n    set qos-group 7\n  class class-default\n    set qos-group 0\n\n");
+            c.push_str("class-map type qos match-all PTP\n  match dscp 46\nclass-map type qos match-all MEDIA\n  match dscp 34\npolicy-map type qos ST2110-IN\n  class PTP\n    set qos-group 7\n  class MEDIA\n    set qos-group 5\n  class class-default\n    set qos-group 0\n\n");
         }
         c.push_str(&format!("vlan 1,{vlan}\nvlan {vlan}\n  name {}\n", Self::vlan_name(sw)));
+        // Le réseau B de la démo n'a pas de querier sur son leaf (une vérification à faire).
+        if sw.net == N::A || (sw.net == N::B && sw.role == Role::Spine) {
+            c.push_str(&format!("  ip igmp snooping querier 10.{vlan}.0.1\n"));
+        }
         if sw.net != N::G {
-            c.push_str(&format!("  ip igmp snooping querier 10.{vlan}.0.1\nvlan 999\n  name UNUSED\n"));
+            c.push_str("vlan 999\n  name UNUSED\n");
         }
         c.push_str("\nvrf context management\n  ip route 0.0.0.0/0 10.0.0.254\n\n");
         for i in 0..sw.ports as usize {
@@ -1341,7 +1349,11 @@ impl World {
             if sw.net != N::G && !matches!(sw.plugs[i], Plug::None) {
                 c.push_str("  service-policy type qos input ST2110-IN\n  ptp\n");
                 if Self::is_trunk(sw, i) {
-                    c.push_str("  ptp announce interval 0\n  ptp sync interval -3\n");
+                    c.push_str("  ptp announce interval smpte-2059-2 0\n  ptp sync interval smpte-2059-2 -3\n  ptp delay-request minimum interval smpte-2059-2 -3\n");
+                }
+                // Un storm-control multicast oublié sur un port du réseau B (une vérification).
+                if sw.net == N::B && sw.role == Role::Leaf && i == 4 {
+                    c.push_str("  storm-control multicast level 5.00\n");
                 }
             }
             c.push_str(if admin { "  no shutdown\n\n" } else { "  shutdown\n\n" });

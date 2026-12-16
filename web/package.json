@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/sort.test.ts test/search.test.ts test/free.test.ts test/plan.test.ts test/swconfig.test.ts test/face.test.ts"
+    "test": "node --test test/sort.test.ts test/search.test.ts test/free.test.ts test/plan.test.ts test/swconfig.test.ts test/face.test.ts test/devfilter.test.ts"
   },
   "dependencies": {
     "@strata/ui": "file:vendor/strata-ui-0.5.55.tgz",

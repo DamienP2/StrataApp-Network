@@ -51,3 +51,13 @@ export function portIn(v: string): number | null {
   const n = Number(s);
   return n >= 1 && n <= 65535 ? n : null;
 }
+
+/** L'émetteur montré : celui choisi, sinon le premier modifiable (celui du Core, réglé dans le Core,
+ * est en lecture seule : le montrer d'office laissait croire que la saisie en place ne marchait
+ * pas). */
+export function shownEmitter<T extends { device: string; core: boolean }>(list: T[], sel: string | null): T | null {
+  return list.find((x) => x.device === sel) ?? list.find((x) => !x.core) ?? list[0] ?? null;
+}
+
+/** Ses noms, adresses et ports se saisissent en place : avec le droit, sauf l'émetteur du Core. */
+export const editable = (e: { core: boolean }, manage: boolean) => manage && !e.core;

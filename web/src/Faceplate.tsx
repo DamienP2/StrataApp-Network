@@ -1,6 +1,8 @@
 // La façade d'un switch : ses cages comme sur l'appareil, remplies de la couleur de leur VLAN
 // (rayures pour un trunk), vides si le lien est coupé ; la légende des VLAN met leurs ports en
-// avant. Un clic sur une cage ouvre la fiche du port.
+// avant. Un clic sur une cage ouvre la fiche du port. Ce n'est qu'une représentation : elle prend
+// toute la largeur (les cages s'élargissent, chaque bloc selon son nombre de colonnes), avec une
+// taille minimale, puis un défilement sur un écran étroit.
 import { useState } from 'react';
 import { t } from '@strata/ui';
 import { groups, place, portFill, portVlans, vlanColor, type PortVlans } from './face';
@@ -8,7 +10,7 @@ import type { FaceBlock, Faceplate as Face, Port, Vlan } from './types';
 
 const MODE: Record<string, string> = { access: 'Access', trunk: 'Trunk', routed: 'Routed' };
 
-function tip(p: Port | undefined, name: string, v: PortVlans, vlans: Vlan[]): string {
+function tip(p: Port | undefined, name: string, v: PortVlans, vlans: Vlan[], media?: string): string {
   const vname = (id: number) => {
     const x = vlans.find((y) => y.id === id);
     return x?.name ? `${id} ${x.name}` : String(id);
@@ -19,12 +21,18 @@ function tip(p: Port | undefined, name: string, v: PortVlans, vlans: Vlan[]): st
     [t(MODE[v.mode]), v.vlans.map(vname).join(', ')].filter(Boolean).join(' · '),
     v.native !== null ? `${t('Native VLAN')} ${vname(v.native)}` : '',
     p?.device ?? '',
+    // Un switch média : PTP, groupes, charge, MTU, erreurs, réseau.
+    media && p?.up
+      ? [p.ptp ? `PTP ${p.ptp}` : '', p.groups ? `${p.groups} ${t('groups')}` : '', `${t('Load')} ${Math.round(p.load)} %`, p.mtu ? `MTU ${p.mtu}` : '', p.recent ? `${t('Errors')} ${p.recent}` : '', media !== 'g' ? `${t('Network')} ${media.toUpperCase()}` : '']
+          .filter(Boolean)
+          .join(' · ')
+      : '',
   ]
     .filter(Boolean)
     .join('\n');
 }
 
-export function Faceplate({ face, ports, vlans, sel, onPort }: { face: Face; ports: Port[]; vlans: Vlan[]; sel: string | null; onPort: (name: string) => void }) {
+export function Faceplate({ face, ports, vlans, sel, onPort, media }: { face: Face; ports: Port[]; vlans: Vlan[]; sel: string | null; onPort: (name: string) => void; media?: string }) {
   const [hi, setHi] = useState<number | null>(null);
   const byName = new Map(ports.map((p) => [p.name, p]));
   const info = (name: string) => portVlans(name, byName.get(name)?.vlan ?? '', vlans);
@@ -44,18 +52,20 @@ export function Faceplate({ face, ports, vlans, sel, onPort }: { face: Face; por
       .filter(Boolean)
       .join(' ');
     return (
-      <div key={name} className={cls} style={off ? undefined : { background: portFill(v.vlans) || undefined }} title={tip(p, name, v, vlans)} onClick={() => onPort(name)}>
+      <div key={name} className={cls} style={off ? undefined : { background: portFill(v.vlans) || undefined }} title={tip(p, name, v, vlans, media)} onClick={() => onPort(name)}>
         {!mini && label}
       </div>
     );
   };
+  const colsOf = (g: unknown[], b: FaceBlock) => Math.max(...g.map((_, i) => place(i, g.length, Math.max(1, b.rows), b.order).col)) + 1;
+  const width = (b: FaceBlock) => groups(b.slots, b.group).reduce((n, g) => n + colsOf(g, b) * (b.uplink ? 1.3 : 1), 0);
   const block = (b: FaceBlock, k: number) => (
-    <div key={k} className={`nw-fp-blk ${b.uplink ? 'up' : ''}`}>
+    <div key={k} className={`nw-fp-blk ${b.uplink ? 'up' : ''}`} style={{ flexGrow: width(b) }}>
       {groups(b.slots, b.group).map((g, gi) => {
         const rows = Math.max(1, b.rows);
-        const cols = Math.max(...g.map((_, i) => place(i, g.length, rows, b.order).col)) + 1;
+        const cols = colsOf(g, b);
         return (
-          <div key={gi} className="nw-fp-grp" style={{ gridTemplateColumns: `repeat(${cols}, auto)`, gridTemplateRows: `auto repeat(${rows}, auto) auto` }}>
+          <div key={gi} className="nw-fp-grp" style={{ flexGrow: cols, gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `auto repeat(${rows}, auto) auto` }}>
             {g.map((s, i) => {
               const at = place(i, g.length, rows, b.order);
               const top = at.row === 0;

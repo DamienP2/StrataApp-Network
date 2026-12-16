@@ -1,7 +1,7 @@
 // npm test : le plan d'un émetteur par flux (vidéo, Audio 1, Audio 2, ANC) et la convention.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ESS_KEYS, essOf, handOf, lineName, mcastOk, pattern, portIn, portOf } from '../src/plan.ts';
+import { ESS_KEYS, essOf, handOf, lineName, mcastOk, pattern, portIn, portOf, shownEmitter, editable } from '../src/plan.ts';
 
 test('les essences d\'un flux, une absente', () => {
   const f = { video: 'v', audio: ['a1', null] as [string | null, string | null], anc: null };
@@ -34,4 +34,18 @@ test('une adresse et un port saisis à la main', () => {
   assert.deepEqual(handOf({ hand: ['port'] }), ['port']);
   assert.deepEqual(handOf({ manual: true }), ['a', 'b']);
   assert.deepEqual(handOf({}), []);
+});
+
+test("l'émetteur montré d'office : pas celui du Core (en lecture seule)", () => {
+  const list = [
+    { device: 'core', core: true },
+    { device: 'cam', core: false },
+  ];
+  assert.equal(shownEmitter(list, null)?.device, 'cam');
+  assert.equal(shownEmitter(list, 'core')?.device, 'core');
+  assert.equal(shownEmitter(list, 'gone')?.device, 'cam');
+  assert.equal(shownEmitter([{ device: 'core', core: true }], null)?.device, 'core');
+  assert.equal(shownEmitter([], null), null);
+  assert.ok(editable({ core: false }, true));
+  assert.ok(!editable({ core: true }, true) && !editable({ core: false }, false));
 });

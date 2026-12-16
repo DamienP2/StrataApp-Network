@@ -4,17 +4,19 @@
 // 2110 › Convention) ; une adresse ou un port se saisit en place, « Convention » les remet.
 // Ajouter, renommer, supprimer un flux ; un émetteur modifié (nom, ID) ou retiré du plan ; l'export
 // CSV et les écarts vus sur les switchs. L'émetteur du Core montre ses flux envoyés, en lecture
-// seule.
+// seule (signalé : un cadenas, le lien vers le Core), et n'est pas choisi d'office. Le tableau a des
+// colonnes de largeur fixe (un texte trop long : « … », en entier en infobulle). « + Équipement »
+// fait émetteur un équipement vu, ou un nouveau, pas encore vu sur le réseau.
 import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react';
-import { Ellipsis, Pencil, Radio, RotateCcw } from 'lucide-react';
-import { Dropdown, Empty, Field, Modal, confirmDialog, openContextMenu, t, tn, toast, type MenuItem } from '@strata/ui';
+import { Ellipsis, Lock, Pencil, Radio, RotateCcw } from 'lucide-react';
+import { Dropdown, Empty, Field, Modal, Segmented, confirmDialog, openContextMenu, t, tn, toast, type MenuItem } from '@strata/ui';
 import { api } from './api';
 import { DevicePick } from './DevicePick';
 import { friendly } from './errors';
-import { ESS_KEYS, ESS_LABEL, NORMS, essOf, handOf, lineName, mcastOk, pattern, portIn, type EssKey, type HandField } from './plan';
+import { ESS_KEYS, ESS_LABEL, NORMS, editable, essOf, handOf, lineName, mcastOk, pattern, portIn, shownEmitter, type EssKey, type HandField } from './plan';
 import { usePoll } from './poll';
 import type { Deviation, Emitter, Ess, Flow, Mcast, Me, Preview, Problem } from './types';
-import { BottomTabs, Dot, NetDot, PART_NAME, download } from './ui';
+import { BottomTabs, Dot, NetDot, PART_NAME, download, kindOptions } from './ui';
 
 type Tab = '' | 'video' | 'audio' | 'anc' | 'x';
 
@@ -42,7 +44,8 @@ export function Multicast({ me }: { me: Me }) {
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Emitter | null>(null);
   const emitters = data?.emitters ?? [];
-  const e = emitters.find((x) => x.device === sel) ?? emitters[0] ?? null;
+  // D'office, le premier émetteur modifiable (celui du Core est en lecture seule).
+  const e = shownEmitter(emitters, sel);
   const devs = data?.deviations ?? [];
   const call = async (method: string, path: string, body?: unknown) => {
     try {
@@ -94,7 +97,10 @@ export function Multicast({ me }: { me: Me }) {
               onContextMenu={me.rights.manage && !x.core ? (ev) => openContextMenu(ev, menu(x)) : undefined}
             >
               <span className="id">{reservedText(x).replace('–', '-')}</span>
-              <b>{x.name}</b>
+              <b title={x.name}>
+                <span className="nw-ell">{x.name}</span>
+                {x.core && <Lock size={11} className="nw-lock" aria-label="Core" />}
+              </b>
               <span className="s">{t('{n} flows', { n: x.flows.length })}</span>
             </div>
           ))}
@@ -109,7 +115,7 @@ export function Multicast({ me }: { me: Me }) {
               e={e}
               data={data!}
               tab={tab}
-              manage={me.rights.manage && !e.core}
+              manage={editable(e, me.rights.manage)}
               core={me.cockpit ?? ''}
               onFlow={() => setFlow(true)}
               onMenu={(ev) => openContextMenu(ev, menu(e))}
@@ -196,6 +202,26 @@ export function Multicast({ me }: { me: Me }) {
   );
 }
 
+/** Les largeurs des colonnes d'un plan (px) : fixes, quel que soit le contenu. */
+const W = { n: 60, name: 170, ip: 160, act: 36 };
+const planWidth = (keys: readonly EssKey[], menu?: boolean) => W.n + W.name + keys.length * 2 * W.ip + (menu ? W.act : 0);
+
+function PlanCols({ keys, menu }: { keys: readonly EssKey[]; menu?: boolean }) {
+  return (
+    <colgroup>
+      <col style={{ width: W.n }} />
+      <col style={{ width: W.name }} />
+      {keys.map((k) => (
+        <Fragment key={k}>
+          <col style={{ width: W.ip }} />
+          <col style={{ width: W.ip }} />
+        </Fragment>
+      ))}
+      {menu && <col style={{ width: W.act }} />}
+    </colgroup>
+  );
+}
+
 /** L'en-tête d'un plan : N°, Nom, puis un groupe par essence (A et B). */
 function PlanHead({ keys, menu }: { keys: readonly EssKey[]; menu?: boolean }) {
   return (
@@ -273,7 +299,7 @@ function Pair({ k, r, onSave }: { k: EssKey; r: Ess | null; onSave?: (field: Han
   const cell = (side: 'a' | 'b') => {
     const ip = val(side);
     return (
-      <td className={`${side === 'a' ? 'nw-l ' : ''}nw-mono nw-addr`} title={edit ? undefined : tip}>
+      <td className={`${side === 'a' ? 'nw-l ' : ''}nw-mono nw-addr`} title={edit ? undefined : `${ip}:${val('port')}\n${tip}`}>
         {edit === side ? (
           <NameInput className="nw-inl nw-ipin" value={ip} placeholder="—" onDone={(v) => save(side, v)} />
         ) : (
@@ -357,7 +383,12 @@ function Plan({
       <div className="nw-swh nw-under">
         <h2>{e.name}</h2>
         <span className="nw-tag nw-mono">ID {reservedText(e)}</span>
-        {e.core && <span className="nw-tag">Core</span>}
+        {e.core && (
+          <a className="nw-tag nw-coretag" href={`${core}/reglages/flux`} target="_blank" rel="noopener noreferrer" title={t('Set in the Core')}>
+            <Lock size={10} />
+            Core ↗
+          </a>
+        )}
         <span className="nw-muted">{t('{n} flows', { n: e.flows.length })}</span>
         <span className="nw-sp" />
         <button type="button" className="st-btn small" onClick={() => download('/api/multicast/plan.csv')}>
@@ -401,14 +432,15 @@ function Plan({
           Core ↗
         </a>
       </div>
-      <div className="nw-card nw-wide">
-        <table className="nw-plan">
+      <div className="nw-card nw-fit">
+        <table className="nw-plan nw-fixed" style={{ width: planWidth(keys, manage) }}>
+          <PlanCols keys={keys} menu={manage} />
           <PlanHead keys={keys} menu={manage} />
           <tbody>
             {e.flows.map((f) => (
               <tr key={f.n} onContextMenu={manage ? (ev) => openContextMenu(ev, rowMenu(f)) : undefined}>
                 <td className="nw-mono nw-t2">{f.n}</td>
-                <td className={`nw-fname ${manage ? 'edit' : ''}`} onClick={manage && edit !== f.n ? () => setEdit(f.n) : undefined}>
+                <td className={`nw-fname ${manage ? 'edit' : ''}`} title={edit === f.n ? undefined : nameOf(f) || undefined} onClick={manage && edit !== f.n ? () => setEdit(f.n) : undefined}>
                   {edit === f.n ? (
                     <NameInput
                       value={nameOf(f)}
@@ -575,7 +607,8 @@ function FlowDialog({ e, onClose, onDone }: { e: Emitter; onClose: () => void; o
       </div>
       {p && p.flows.length > 0 && (
         <div className="nw-prev">
-          <table className="nw-plan">
+          <table className="nw-plan nw-fixed" style={{ width: planWidth(keys) }}>
+            <PlanCols keys={keys} />
             <PlanHead keys={keys} />
             <tbody>
               {p.flows.map((f, k) => (
@@ -768,16 +801,32 @@ function Gaps({ devs, manage, onFix }: { devs: Deviation[]; manage: boolean; onF
   );
 }
 
+/** Un émetteur : un équipement vu (marqué ST 2110, sans ID), ou un nouveau, pas encore vu sur le
+ * réseau (son nom, son type, son IP s'il en a une). */
 function EmitterDialog({ data, onClose, onDone }: { data: Mcast; onClose: () => void; onDone: (device: string) => void }) {
+  const [fresh, setFresh] = useState(data.candidates.length === 0);
   const [device, setDevice] = useState(data.candidates[0]?.id ?? '');
   const [id, setId] = useState(String(data.freeId || ''));
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState('cam');
+  const [ip, setIp] = useState('');
+  const [busy, setBusy] = useState(false);
+  const ok = fresh ? !!name.trim() : !!device;
   const add = async () => {
-    if (!device) return;
+    if (!ok || busy) return;
+    setBusy(true);
     try {
-      await api('POST', '/api/multicast/emitters', { device, id: Number(id) || 0 });
-      onDone(device);
+      if (fresh) {
+        const addrs = ip.trim() ? [{ want: ip.trim(), mode: 'auto', reserve: false }] : [];
+        const r = await api<{ id: string }>('POST', '/api/devices', { name: name.trim(), kind, st2110: true, id2110: Number(id) || 0, addrs });
+        onDone(r.id);
+      } else {
+        await api('POST', '/api/multicast/emitters', { device, id: Number(id) || 0 });
+        onDone(device);
+      }
     } catch (err) {
       toast(friendly(err), 'error');
+      setBusy(false);
     }
   };
   return (
@@ -787,23 +836,53 @@ function EmitterDialog({ data, onClose, onDone }: { data: Mcast; onClose: () => 
       onSubmit={() => void add()}
       footer={
         <>
+          <span className="nw-sp" />
           <button type="button" className="st-btn" onClick={onClose}>
             {t('Cancel')}
           </button>
-          <button type="submit" className="st-btn primary" disabled={!device}>
+          <button type="submit" className="st-btn primary" disabled={!ok || busy}>
             {t('Add')}
           </button>
         </>
       }
     >
-      <div className="nw-row-pick">
-        <Field label={t('Device')} group>
-          <DevicePick value={device} items={data.candidates} onChange={setDevice} empty={t('No device')} autoFocus />
-        </Field>
-        <Field label="ID">
-          <input className="nw-mono" value={id} inputMode="numeric" onChange={(ev) => setId(ev.target.value.replace(/\D/g, ''))} />
-        </Field>
-      </div>
+      <Segmented
+        value={fresh ? 'new' : 'seen'}
+        options={[
+          { value: 'seen', label: t('Seen on the network') },
+          { value: 'new', label: t('New device') },
+        ]}
+        onChange={(v) => setFresh(v === 'new')}
+      />
+      {fresh ? (
+        <>
+          <div className="nw-row-pick">
+            <Field label={t('Name')}>
+              <input value={name} onChange={(ev) => setName(ev.target.value)} placeholder="CAM 5" autoFocus />
+            </Field>
+            <Field label={t('Type')} group>
+              <Dropdown value={kind} options={kindOptions()} onChange={setKind} />
+            </Field>
+          </div>
+          <div className="nw-row-pick">
+            <Field label="IP">
+              <input className="nw-mono" value={ip} onChange={(ev) => setIp(ev.target.value)} placeholder="—" />
+            </Field>
+            <Field label="ID">
+              <input className="nw-mono" value={id} inputMode="numeric" onChange={(ev) => setId(ev.target.value.replace(/\D/g, ''))} />
+            </Field>
+          </div>
+        </>
+      ) : (
+        <div className="nw-row-pick">
+          <Field label={t('Device')} group>
+            <DevicePick value={device} items={data.candidates} onChange={setDevice} empty={t('No device')} autoFocus />
+          </Field>
+          <Field label="ID">
+            <input className="nw-mono" value={id} inputMode="numeric" onChange={(ev) => setId(ev.target.value.replace(/\D/g, ''))} />
+          </Field>
+        </div>
+      )}
     </Modal>
   );
 }

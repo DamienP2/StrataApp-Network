@@ -12,11 +12,25 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   même dans une seule plage ; chacune est rangée dans la plage qui la contient. Écarts (vue ≠
   déclarée) et conflits (une IP, deux MAC) IP par IP. Badge de chaque IP : « Fixe » (vue =
   déclarée), « Non fixée » (aucune IP déclarée), « DHCP » seulement si le DHCP snooping d'un
-  Nexus a vu le bail (`show ip dhcp snooping binding`, même IP et même MAC) ; un badge peut être
-  choisi à la main par IP (Auto | Fixe | DHCP), les écarts et conflits restent signalés.
-  Attribution « Réservation DHCP » : export des réservations, une par adresse (suffixes `-1`, `-2`
-  si l'équipement en a plusieurs), pour dnsmasq ou ISC dhcpd (pas de serveur DHCP intégré) ;
-  « Manuelle » : rien de plus.
+  Nexus a vu le bail (`show ip dhcp snooping binding`, même IP et même MAC). Chaque adresse dit
+  comment elle est donnée : « Fixe » (l'IP réglée dans l'équipement), « Réservation » (l'IP fixe
+  donnée par le serveur DHCP du site : exportée) ou « DHCP » (sans IP fixe : pas de champ, l'IP
+  vue est montrée) ; les écarts et conflits restent signalés. Export des réservations, une par
+  adresse (suffixes `-1`, `-2` si l'équipement en a plusieurs), pour dnsmasq ou ISC dhcpd (pas de
+  serveur DHCP intégré). Migration 0.5.3 : l'ancienne « Attribution » de l'équipement (Réservation
+  DHCP, Manuelle) passe à chacune de ses IP fixes ; le badge choisi à la main (Auto, Fixe, DHCP)
+  ne sert plus qu'à « DHCP ».
+- **Plages** : celles des cartes du serveur, et celles créées à la main (« Plages » : un réseau
+  `10.0.20.0/24` ou de … à … `10.0.0.100-199`, un nom), même jamais scannées ; une plage à la main
+  se modifie et se supprime (les équipements restent). Une adresse va à la plus petite plage qui
+  la contient. Une plage peut être ST 2110 : tout équipement qui y a une adresse devient ST 2110
+  (au scan, à la création de la plage ou de l'équipement ; jamais l'inverse).
+- **Types** : par famille, avec une icône (Réseau : switch, routeur, pare-feu, point d'accès
+  Wi-Fi ; Vidéo : caméra, tête PTZ, CCU, mélangeur vidéo, multiviewer, moniteur, passerelle,
+  carte, convertisseur, encodeur, décodeur, enregistreur ; Audio : console, interface
+  Dante/AES67, intercom ; Synchro : horloge / grandmaster PTP, générateur de synchro ;
+  Informatique : serveur, poste de travail, stockage, KVM, imprimante, téléphone IP, onduleur ;
+  Autre : contrôleur, tally, autre). Les codes d'avant restent (`aud` : console audio).
 - **Ports ouverts** : après chaque scan, une liste fixe de ports TCP courants (21, 22, 23, 80, 443,
   554, 3211, 3212, 5000, 8000, 8080, 8443, 9990) est essayée sur chaque équipement en ligne, à son
   IP dans la plage de gestion du serveur (`network.management` du Core), sinon à sa première IP
@@ -39,9 +53,12 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   IP, en ordre numérique) ; ordre et tri gardés dans le navigateur, par utilisateur, quel que soit
   le nombre de plages (l'ordre des plages par CIDR : une nouvelle à la fin, une disparue oubliée ;
   les filtres et la fenêtre d'un équipement le suivent ; ↺ remet tout par défaut).
-  En haut, les filtres (Tous, 2110, Autres, Nouveaux, Sans IP fixe, DHCP, Conflits, Hors ligne,
-  Libres) avec leur nombre ; en bas, les onglets des plages : « Tous » puis une plage (CIDR,
-  interface, nombre d'équipements). Sans tri choisi, le tableau suit
+  Chaque colonne a son filtre (l'entonnoir de l'en-tête) : un texte (nom, MAC, IP d'une plage) ou
+  des valeurs à cocher avec leur nombre (état des adresses : Fixe, DHCP, Non fixée, Écart,
+  Conflit, Absent, Libres ; type ; constructeur ; ID 2110 ; ports ; vu : en ligne, hors ligne,
+  nouveaux, jamais vu) ; un bouton les retire tous. En bas, les onglets des plages : « Tous » puis
+  une plage (nom ou CIDR, interface, 2110, nombre d'équipements), qui ne montre que ses
+  adresses. Sans tri choisi, le tableau suit
   les IP, plage après plage (une plage choisie d'abord). Suppression d'un ou de plusieurs
   équipements (avec leurs flux du plan s'ils en ont) ; encore sur le réseau, ils reviennent au
   scan suivant comme nouveaux.
@@ -52,8 +69,8 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   une ligne « LIBRE » (texte atténué, IP dans la sous-colonne de sa plage, à sa place dans l'ordre
   des IP ; triée par une autre colonne, à la fin) ; plus de 4 à la suite tiennent en une ligne
   d'intervalle (`10.0.0.12–29`, avec leur nombre) qu'un clic déplie, 256 IP à la fois. Lignes
-  LIBRE dans « Tous » (toutes plages ou la plage choisie) ; l'onglet « Libres », toujours là avec
-  leur nombre, ne garde qu'elles ; les autres onglets n'en montrent pas. Un clic sur une IP libre
+  LIBRE sans filtre (toutes plages ou la plage choisie), ou avec « Libres » coché dans le filtre
+  des adresses (seul : rien qu'elles). Un clic sur une IP libre
   crée un équipement à cette IP, un bouton copie l'IP ou l'intervalle ; pas de case à cocher. Dans
   la fenêtre d'un équipement, « + IP » et le champ de l'IP déclarée proposent la première IP libre
   de la plage ; une IP déjà prise est signalée.
@@ -68,7 +85,9 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   remplies de la couleur de leur VLAN (une couleur fixe par n° ; trunk : rayures de ses VLAN et
   « T », gris au-delà de 4 ; lien coupé : vide), un point pour les erreurs ; infobulle (port,
   état, mode, VLAN, natif, voisin) ; la légende des VLAN (n°, nom, nombre de ports) met les ports
-  d'un VLAN en avant. Un clic sur un port ouvre sa fiche, en lecture seule : état
+  d'un VLAN en avant. La façade prend toute la largeur (une représentation : les cages
+  s'élargissent, chaque bloc selon ses colonnes ; une taille minimale, puis un défilement). Un
+  clic sur un port ouvre sa fiche, en lecture seule : état
   (admin, lien), description, vitesse, duplex, MTU, module, FEC ; mode (accès, trunk, routé), VLAN
   ou VLAN natif et permis, agrégat, spanning-tree ; adresses IP, VRF, PIM d'un port routé ; PTP
   (état, réglages) ; politiques QoS ; voisin LLDP ; groupes multicast ; erreurs. La configuration
@@ -78,7 +97,21 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   permis), en plages (`Eth1/1-48`). « Configuration » (droit `network.switches`) : la
   `show running-config` lue à l'ouverture, en lecture seule, rangée par sections (Général,
   Fonctions, Accès, PTP, VLAN, Routage, Interfaces) avec recherche ; mots de passe, clés,
-  empreintes et communautés SNMP masqués (`******`) par le serveur.
+  empreintes et communautés SNMP masqués (`******`) par le serveur. Un switch média (réseau A ou
+  B, ou dans une plage ST 2110) a un onglet « 2110 » : PTP (horloge, domaine, grandmaster,
+  profils SMPTE 2059-2 / AES67 des ports, priority1, offset et délai, rôles des ports), multicast
+  (groupes, IGMP snooping, queriers, IGMPv3, PIM et plage SSM, NBM), QoS (DSCP des classes, ports
+  avec une politique en entrée, storm-control), réseau et MTU ; puis des vérifications (ok, à
+  vérifier, problème), chacune avec un conseil court et la commande NX-OS à regarder (copiée d'un
+  clic) : PTP calé, corrections sous 500 ns, ports PTP en Master / Slave / Passive, flux sans
+  PTP, domaine 127, IGMP snooping, querier sur chaque VLAN qui porte des flux (ou PIM), QoS en
+  entrée et classe DSCP 46, pas de storm-control multicast, charge des liens (80 %, 95 %),
+  erreurs récentes, MTU jumbo entre switchs, aucun lien vers l'autre réseau (ST 2022-7). D'après
+  l'état relevé et la `show running-config` (lue à l'ouverture, avec le droit
+  `network.switches` ; sans lui, l'état seul) ; rien n'est modifié. L'infobulle et la fiche d'un
+  port y ajoutent l'état PTP, les groupes, la charge, le MTU, les erreurs et le réseau. Sources :
+  Cisco « Precision Time Protocol for Timing in IP Fabric for Media », Cisco IP Fabric for Media
+  Design Guide, AES67, SMPTE ST 2059-2 et ST 2022-7.
 - **Topologie** : déduite des voisins LLDP entre switchs et des tables MAC pour les équipements ;
   une vue par plage (les liens qui portent une adresse de la plage) ou tout. Un switch peut porter
   le réseau multicast A ou B (placement, écarts multicast) ; le rouge et le bleu sont réservés au
@@ -104,13 +137,16 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   données 2110-41 et -43 restent hors des flux (un tableau « Données »). Les contrôles, l'export
   CSV (une ligne par essence) et les écarts (groupes vus sur les switchs hors convention ou hors
   plan, avec l'adresse proposée ; « Corriger » met l'essence dans son flux) suivent le plan.
-  Seuls les équipements marqués ST 2110 sont proposés. Un émetteur se modifie (nom, ID ; un ID
+  « + Équipement » fait émetteur un équipement vu (marqué ST 2110, sans ID) ou un nouveau, pas
+  encore vu sur le réseau (nom, type, IP s'il en a une, ID). Les colonnes ont une largeur fixe
+  (un texte trop long : « … », en entier en infobulle). Un émetteur se modifie (nom, ID ; un ID
   changé recalcule ses adresses, après confirmation) ou se retire du plan (ses ID sont libérés,
   l'équipement reste). Le motif de la convention est montré, en lecture seule, avec un lien
   « Core ↗ » vers sa page (`/reglages/flux/st2110/convention`). L'émetteur du Core (l'équipement du
   serveur, l'ID `core`) montre les flux envoyés du Core tels que le Core les envoie, en lecture
-  seule (ni « + Flux », ni menu, ni saisie ; une adresse saisie à la main dans le Core porte un
-  crayon gris et compte dans le plan).
+  seule (ni « + Flux », ni menu, ni saisie ; un cadenas et « Core ↗ » vers sa page ; une adresse
+  saisie à la main dans le Core porte un crayon gris et compte dans le plan) ; il n'est pas
+  choisi d'office : la page ouvre le premier émetteur modifiable.
 - **Migration 0.5.0** : au premier démarrage, le plan d'avant (des suites par norme) devient des
   flux sans qu'aucune adresse ne change : la vidéo n° n au flux n, l'audio n° n au flux ⌈n/2⌉
   (Audio 1 si n est impair), l'ANC n° n au flux n, 2110-41 et -43 hors flux ; le nom de la ligne n

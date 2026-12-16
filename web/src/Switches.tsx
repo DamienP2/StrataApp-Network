@@ -10,9 +10,10 @@ import { usePoll } from './poll';
 import { ESS_LABEL } from './plan';
 import { SECTIONS, configSections, filterBlocks, portRanges } from './swconfig';
 import type { McastGroup, Me, Port, PortCfg, PortDetail, Role, Side, SwEvent, SwitchFull, SwitchSum } from './types';
-import { BottomTabs, Dot, Kpi, SwitchIcon, clock, gbps, speedText, uptime } from './ui';
+import { BottomTabs, Dot, Kpi, NetDot, SwitchIcon, clock, gbps, speedText, uptime } from './ui';
+import { St2110 } from './St2110';
 
-type Tab = 'ports' | 'mc' | 'vlan' | 'ptp' | 'log';
+type Tab = 'ports' | 'mc' | 'vlan' | 'ptp' | '2110' | 'log';
 
 const portTone = (p: Port) => (p.state === 'up' ? 'ok' : p.state === 'err' ? 'bad' : p.state === 'warn' ? 'warn' : undefined);
 
@@ -104,6 +105,7 @@ export function Switches({ me, focus }: { me: Me; focus?: string }) {
           { value: 'mc', label: 'Multicast', count: full?.mcast.length },
           { value: 'vlan', label: 'VLAN', count: full?.vlans?.length || undefined },
           { value: 'ptp', label: 'PTP' },
+          ...(full?.st2110 ? [{ value: '2110' as Tab, label: '2110' }] : []),
           { value: 'log', label: t('Log') },
         ]}
       />
@@ -337,7 +339,8 @@ function SwitchView({
         <Kpi label="PTP" value={<span className="nw-kpi-text">{ptpText}</span>} />
         <Kpi label={t('CPU · Temp.')} value={s.cpu !== null ? `${Math.round(s.cpu)} %` : '—'} unit={s.temp !== null ? `${Math.round(s.temp)} °C` : undefined} />
       </div>
-      {s.faceplate && s.ports.length > 0 && <Faceplate face={s.faceplate} ports={s.ports} vlans={s.vlans ?? []} sel={port} onPort={onPort} />}
+      {s.faceplate && s.ports.length > 0 && <Faceplate face={s.faceplate} ports={s.ports} vlans={s.vlans ?? []} sel={port} onPort={onPort} media={s.st2110 ? s.net : undefined} />}
+      {tab === '2110' && s.st2110 && <St2110 id={s.id} />}
       {body && <div className="nw-card">{body}</div>}
     </>
   );
@@ -538,6 +541,18 @@ function PortDialog({ sw, name, me, onClose, onChanged }: { sw: SwitchFull; name
           <Row k={t('Speed')} v={[speedText(p.speed), c?.speed && c.speed !== 'auto' ? `(${c.speed})` : ''].filter(Boolean).join(' ')} mono />
           <Row k="Duplex" v={c?.duplex || p.duplex} mono />
           <Row k="MTU" v={c?.mtu ?? (p.mtu || null)} mono />
+          {sw.st2110 && p.up && <Row k={t('Load')} v={`${Math.round(p.load)} %`} mono />}
+          {sw.st2110 && sw.net !== 'g' && (
+            <Row
+              k={t('Network')}
+              v={
+                <span className="nw-ab">
+                  <NetDot net={sw.net} />
+                  {sw.net.toUpperCase()}
+                </span>
+              }
+            />
+          )}
           <Row k="Module" v={p.media} mono />
           <Row k="FEC" v={c?.fec} mono />
         </Sec>

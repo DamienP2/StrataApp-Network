@@ -214,7 +214,10 @@ body { background: var(--bg); }
 .nw-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .nw-row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
 .nw-ifs { display: grid; gap: 8px; }
-.nw-ifr { display: grid; grid-template-columns: 120px 1fr 1fr auto; gap: 10px; align-items: center; }
+.nw-ifr { display: grid; grid-template-columns: 130px auto 160px 1fr; gap: 10px; align-items: center; }
+.nw-ifr input { width: 100%; }
+.nw-ifr > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nw-dhcpip { padding: 0 2px; }
 .nw-ifr .nw-mode { align-self: center; }
 .nw-at { display: flex; flex-wrap: wrap; gap: 4px 12px; min-height: var(--h-control); align-items: center; }
 .nw-prev { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; max-height: 220px; overflow: auto; }
@@ -301,14 +304,15 @@ a.st-btn { text-decoration: none; }
 /* Switchs : la façade (cages aux couleurs des VLAN) */
 .nw-fp { margin: 14px 16px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
 .nw-fp-faces { display: grid; gap: 10px; padding: 14px 16px; overflow-x: auto; }
-.nw-fp-face { display: flex; align-items: center; gap: 16px; width: max-content; padding: 10px 14px; border-radius: 8px; background: var(--nw-front); border: 1px solid var(--line); }
+.nw-fp-face { display: flex; align-items: center; gap: 16px; min-width: max-content; padding: 10px 14px; border-radius: 8px; background: var(--nw-front); border: 1px solid var(--line); }
 .nw-fp-unit { writing-mode: vertical-rl; transform: rotate(180deg); color: var(--text-3); font-size: 10.5px; }
-.nw-fp-blk { display: flex; gap: 10px; }
-.nw-fp-grp { display: grid; gap: 3px 3px; align-items: center; }
+.nw-fp-blk { display: flex; gap: 10px; flex-basis: 0; }
+.nw-fp-grp { display: grid; gap: 3px 3px; align-items: center; flex-basis: 0; }
 .nw-fp-n { font: 600 9px var(--mono); color: var(--text-3); text-align: center; line-height: 1; }
-.nw-fp-slot { display: grid; }
-.nw-fp-cage { width: 22px; height: 17px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-2); background: var(--nw-port); cursor: pointer; position: relative; display: grid; place-items: center; font: 600 8.5px var(--mono); color: #fff; transition: opacity 0.15s; }
-.nw-fp-blk.up .nw-fp-cage:not(.mini) { width: 30px; height: 20px; }
+.nw-fp-slot { display: grid; min-width: 20px; }
+.nw-fp-cage { width: 100%; height: auto; aspect-ratio: 4 / 3; max-height: 30px; min-height: 16px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-2); background: var(--nw-port); cursor: pointer; position: relative; display: grid; place-items: center; font: 600 8.5px var(--mono); color: #fff; transition: opacity 0.15s; }
+.nw-fp-blk.up .nw-fp-cage:not(.mini) { aspect-ratio: 3 / 2; max-height: 34px; }
+.nw-fp-blk.up .nw-fp-slot { min-width: 26px; }
 .nw-fp-cage.off { background: transparent !important; box-shadow: inset 0 0 0 1.5px var(--line-2); color: var(--text-3); }
 .nw-fp-cage.none { cursor: default; opacity: 0.35; background: transparent; color: var(--text-3); }
 .nw-fp-cage.t::after { content: 'T'; position: absolute; top: 0; right: 2px; font: 700 8px var(--mono); color: #fff; text-shadow: 0 0 2px #0008; }
@@ -318,7 +322,7 @@ a.st-btn { text-decoration: none; }
 .nw-fp-cage.sel { outline: 2px solid var(--text); outline-offset: 1px; }
 .nw-fp-cage:not(.none):hover { filter: brightness(1.15); }
 .nw-fp-break { display: grid; grid-template-columns: repeat(2, auto); gap: 2px; }
-.nw-fp-cage.mini { width: 13px; height: 9px; }
+.nw-fp-cage.mini { width: 100%; aspect-ratio: auto; height: 10px; min-height: 0; }
 .nw-fp-foot { display: flex; align-items: center; gap: 10px; padding: 0 16px 12px; flex-wrap: wrap; }
 .nw-fp-legend { display: flex; flex-wrap: wrap; gap: 6px; }
 .nw-fp-v { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
@@ -327,3 +331,52 @@ a.st-btn { text-decoration: none; }
 .nw-fp-v small { color: var(--text-3); }
 .nw-fp-model { font-size: 11.5px; text-decoration: none; }
 .nw-fp-model:hover { color: var(--text); }
+
+/* Filtres des colonnes : l'entonnoir de l'en-tête et sa liste. */
+.nw-fbtn { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-left: 2px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text-3); cursor: pointer; opacity: 0; }
+.nw-th:hover .nw-fbtn, .nw-fbtn.on, .nw-fbtn:focus-visible { opacity: 1; }
+.nw-fbtn:hover { background: var(--panel-2); color: var(--text); }
+.nw-fbtn.on { color: var(--text); background: var(--panel-2); }
+.nw-fpop { position: fixed; z-index: 1000; min-width: 180px; max-width: 240px; max-height: 340px; overflow: auto; padding: 6px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3); display: flex; flex-direction: column; gap: 2px; font-weight: 400; text-transform: none; letter-spacing: 0; }
+.nw-fopt { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 5px; cursor: pointer; font-size: 12.5px; color: var(--text-2); }
+.nw-fopt:hover { background: var(--panel-2); color: var(--text); }
+.nw-fopt small { margin-left: auto; }
+.nw-fin { width: 100%; font-family: var(--mono, monospace); font-size: 12.5px; }
+.nw-fclear { margin-top: 4px; align-self: flex-start; }
+/* Les plages. */
+.nw-ranges { width: 100%; border-collapse: collapse; }
+.nw-ranges th { text-align: left; font-size: 11px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; padding: 0 8px 6px; }
+.nw-ranges td { padding: 4px 8px; }
+.nw-ranges td input:not(.nw-tick) { width: 100%; }
+.nw-ranges .nw-act { width: 32px; text-align: right; }
+
+/* Multicast : un tableau à colonnes fixes ; l'émetteur du Core, en lecture seule. */
+.nw-plan.nw-fixed { table-layout: fixed; }
+.nw-ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.nw-eqi b { min-width: 0; }
+.nw-plan.nw-fixed td, .nw-plan.nw-fixed th { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nw-plan.nw-fixed .nw-fname { min-width: 0; }
+.nw-plan.nw-fixed .nw-ipin { width: calc(100% - 7ch - 4px); }
+.nw-plan.nw-fixed .nw-inl { width: 100%; }
+.nw-lock { color: var(--text-3); flex: none; }
+.nw-coretag { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; color: var(--text-2); }
+.nw-coretag:hover { color: var(--text); }
+
+/* Switch ST 2110 : le résumé et les vérifications. */
+.nw-2110 { margin: 14px 16px 0; display: grid; gap: 12px; }
+.nw-2110s { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.nw-2110c { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 12px 14px; }
+.nw-2110c > b { display: block; font-size: 11px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 8px; }
+.nw-2110c dl { margin: 0; display: grid; gap: 5px; }
+.nw-2110c dl > div { display: grid; grid-template-columns: 120px 1fr; gap: 8px; font-size: 12.5px; }
+.nw-2110c dt { color: var(--text-3); }
+.nw-2110c dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nw-checks { width: 100%; border-collapse: collapse; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+.nw-checks td { padding: 9px 12px; border-top: 1px solid var(--line); vertical-align: top; font-size: 13px; }
+.nw-checks tr:first-child td { border-top: 0; }
+.nw-ck-s { width: 22px; padding-right: 0 !important; }
+.nw-ck-tip { display: block; margin-top: 2px; font-size: 12px; }
+.nw-ck-c { width: 1%; white-space: nowrap; text-align: right; }
+.nw-cmd { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text-2); font-size: 11.5px; cursor: pointer; }
+.nw-cmd:hover { color: var(--text); }
+.nw-card.nw-fit { width: max-content; max-width: calc(100% - 32px); overflow-x: auto; }

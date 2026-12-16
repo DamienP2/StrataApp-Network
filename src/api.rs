@@ -18,7 +18,7 @@ use std::{
 
 use crate::{
     blocking, core,
-    inventory::{self, Addr, Assign, Device, Flags, Inventory, Mode},
+    inventory::{self, Addr, Device, Flags, Inventory, Mode, Range},
     multicast, names,
     plan::{self, SeenGroup},
     switches::{now_ms, Role, Secret, Side, SwState, SwitchDef},
@@ -36,6 +36,8 @@ pub fn routes() -> Router<Arc<App>> {
         )
         .route("/api/devices/remove", post(remove_devices))
         .route("/api/scan", post(scan))
+        .route("/api/ranges", post(put_range))
+        .route("/api/ranges/remove", post(remove_range))
         .route("/api/dhcp/{format}", get(dhcp))
         .route("/api/switches", get(switches).post(create_switch))
         .route("/api/switches/test", post(test_switch))
@@ -45,6 +47,7 @@ pub fn routes() -> Router<Arc<App>> {
         )
         .route("/api/switches/{id}/port", get(port).post(set_port))
         .route("/api/switches/{id}/config", get(switch_config))
+        .route("/api/switches/{id}/st2110", get(switch_2110))
         .route("/api/topology", get(topo))
         .route("/api/multicast", get(mcast))
         .route("/api/multicast/preview", get(preview))
@@ -133,7 +136,7 @@ fn device_view(inv: &Inventory, d: &Device, f: &Flags, names: &HashMap<String, S
         .into_iter()
         .map(|k| {
             let i = &d.addrs[k];
-            json!({ "range": inv.key(i), "mac": i.mac, "ip": i.ip, "want": i.want, "seen": i.seen, "at": at_name(&i.at, names), "mode": i.mode,
+            json!({ "range": inv.key(i), "mac": i.mac, "ip": i.ip, "want": i.want, "seen": i.seen, "at": at_name(&i.at, names), "mode": i.mode, "reserve": i.reserve,
                     "cell": f.cells.get(k).copied().unwrap_or(inventory::Cell::None), "by": f.by.get(k).cloned().unwrap_or_default() })
         })
         .collect();
@@ -150,7 +153,6 @@ fn device_view(inv: &Inventory, d: &Device, f: &Flags, names: &HashMap<String, S
         "mac": d.mac(),
         "st2110": d.st2110,
         "id2110": d.id2110,
-        "assign": d.assign,
         "manual": d.manual,
         "known": d.known,
         "seen": d.seen(),
@@ -224,9 +226,10 @@ async fn devices(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> 
         .filter_map(|r| {
             let cidr = r.cidr();
             let me = here.iter().find(|n| n.range().cidr() == cidr);
-            (me.is_some() || used.contains(&cidr)).then(|| {
+            (me.is_some() || used.contains(&cidr) || r.manual || r.st2110).then(|| {
                 let gaps = free.remove(&cidr).unwrap_or_default();
                 json!({ "cidr": cidr, "iface": r.iface, "ip": me.map(|n| n.ip.to_string()), "here": me.is_some(),
+                        "name": r.name, "manual": r.manual, "st2110": r.st2110, "size": r.size(),
                         "free": inventory::gaps_len(&gaps), "gaps": gaps_view(&gaps) })
             })
         })
@@ -241,6 +244,109 @@ async fn devices(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> 
     })))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RangeIn {
+    /// La plage modifiée (sa clé) ; absente : une nouvelle.
+    was: Option<String>,
+    /// `10.0.0.0/24`, `10.0.0.100-10.0.0.199` ou `10.0.0.100-199` (une plage vue sur une carte du
+    /// serveur garde la sienne).
+    range: String,
+    name: String,
+    st2110: bool,
+}
+
+/// Crée ou modifie une plage (son nom, ST 2110 ; une plage créée à la main, aussi ses adresses).
+/// Une plage ST 2110 rend ST 2110 les équipements qui y ont une adresse.
+fn set_range(inv: &mut Inventory, b: RangeIn) -> Result<String, (StatusCode, String)> {
+    let at = match &b.was {
+        Some(k) => Some(
+            inv.ranges
+                .iter()
+                .position(|r| &r.cidr() == k)
+                .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no range {k}")))?,
+        ),
+        None => None,
+    };
+    let mut r = match at {
+        Some(k) if !inv.ranges[k].manual => inv.ranges[k].clone(),
+        _ => {
+            let mut r = Range::parse(&b.range)
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("bad range {}", b.range.trim())))?;
+            if r.size() > 1 << 16 {
+                return Err(err(StatusCode::BAD_REQUEST, "range too large (65536 addresses at most)"));
+            }
+            r.manual = true;
+            if let Some(k) = at {
+                r.iface = inv.ranges[k].iface.clone();
+            }
+            r
+        }
+    };
+    let key = r.cidr();
+    if inv
+        .ranges
+        .iter()
+        .enumerate()
+        .any(|(k, x)| Some(k) != at && x.cidr() == key)
+    {
+        return Err(err(StatusCode::CONFLICT, format!("range {key} already exists")));
+    }
+    r.name = b.name.trim().to_string();
+    r.st2110 = b.st2110;
+    match at {
+        Some(k) => inv.ranges[k] = r,
+        None => inv.ranges.push(r),
+    }
+    inv.learn_ranges(&[]);
+    inv.mark_2110();
+    Ok(key)
+}
+
+async fn put_range(
+    State(s): State<Arc<App>>,
+    me: User,
+    Json(b): Json<RangeIn>,
+) -> ApiResult<Json<Value>> {
+    manage(&s, &me)?;
+    let key = {
+        let _w = s.write.lock().unwrap();
+        let mut inv = s.inv.write().unwrap();
+        set_range(&mut inv, b)?
+    };
+    s.save_inv();
+    Ok(Json(json!({ "ok": true, "range": key })))
+}
+
+#[derive(Deserialize)]
+struct RangeKey {
+    range: String,
+}
+
+/// Retire une plage créée à la main (les équipements restent).
+async fn remove_range(
+    State(s): State<Arc<App>>,
+    me: User,
+    Json(b): Json<RangeKey>,
+) -> ApiResult<Json<Value>> {
+    manage(&s, &me)?;
+    {
+        let _w = s.write.lock().unwrap();
+        let mut inv = s.inv.write().unwrap();
+        let k = inv
+            .ranges
+            .iter()
+            .position(|r| r.cidr() == b.range)
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no range {}", b.range)))?;
+        if !inv.ranges[k].manual {
+            return Err(err(StatusCode::BAD_REQUEST, "only a range made by hand can be removed"));
+        }
+        inv.ranges.remove(k);
+    }
+    s.save_inv();
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn scan(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     manage(&s, &me)?;
     let s2 = s.clone();
@@ -248,8 +354,14 @@ async fn scan(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     Ok(Json(json!({ "ok": true })))
 }
 
-const KINDS: [&str; 12] = [
-    "cam", "srv", "sw", "aud", "mix", "mon", "clk", "pc", "nas", "ap", "prt", "q",
+/// Les types d'équipements (web/src/ui.tsx, KINDS : les mêmes, par famille).
+const KINDS: &[&str] = &[
+    "sw", "rtr", "fw", "ap", // réseau
+    "cam", "ptz", "ccu", "mix", "mon", "disp", "gw", "card", "conv", "enc", "dec", "rec", // vidéo
+    "aud", "aif", "icom", // audio
+    "clk", "sync", // synchro
+    "srv", "pc", "nas", "kvm", "prt", "tel", "ups", // informatique
+    "ctl", "tally", "other", "q", // autre
 ];
 
 #[derive(Deserialize, Default)]
@@ -260,7 +372,6 @@ struct DeviceIn {
     mac: String,
     st2110: bool,
     id2110: u32,
-    assign: Assign,
     /// Ses lignes d'IP : celles qu'il avait (reconnues par leur MAC, IP vue et IP voulue d'avant)
     /// et les nouvelles.
     addrs: Vec<AddrIn>,
@@ -276,8 +387,10 @@ struct AddrIn {
     was: String,
     /// L'IP fixe voulue ("" : aucune).
     want: String,
-    /// Le badge : auto, fixed, dhcp.
+    /// Le badge : auto, fixed, dhcp (DHCP : sans IP fixe).
     mode: Mode,
+    /// L'IP fixe par une réservation DHCP.
+    reserve: bool,
 }
 
 /// L'émetteur du Core (ses flux envoyés), quand le Core répond.
@@ -328,7 +441,6 @@ fn apply(d: &mut Device, b: DeviceIn, inv: &Inventory, core: CoreEm) -> Result<(
     };
     d.st2110 = b.st2110;
     d.id2110 = if b.st2110 { b.id2110 } else { 0 };
-    d.assign = b.assign;
     d.known = true;
     // Chaque ligne reçue : l'adresse qu'elle était, sinon une nouvelle. Les adresses absentes
     // de la liste restent telles quelles (le scan a pu en ajouter entre-temps).
@@ -342,11 +454,13 @@ fn apply(d: &mut Device, b: DeviceIn, inv: &Inventory, core: CoreEm) -> Result<(
         match k {
             Some(k) => {
                 used[k] = true;
+                d.addrs[k].reserve = a.reserve && !want.is_empty();
                 d.addrs[k].want = want;
                 d.addrs[k].mode = a.mode;
             }
             None if !want.is_empty() => {
                 d.addrs.push(Addr {
+                    reserve: a.reserve,
                     want,
                     mode: a.mode,
                     ..Addr::default()
@@ -399,6 +513,7 @@ async fn create_device(
         }
         let id = d.id.clone();
         inv.devices.push(d);
+        inv.mark_2110();
         id
     };
     s.save_inv();
@@ -677,6 +792,54 @@ async fn switch(
     let eth: Vec<(String, u64)> = st.ports.iter().map(|p| (p.name.clone(), p.speed)).collect();
     v["faceplate"] = json!(crate::faceplate::of(&[&st.version.model], &eth));
     v["ptpPorts"] = json!(st.ptp.ports);
+    v["st2110"] = json!(is_2110(&s, &def));
+    Ok(Json(v))
+}
+
+/// Un switch ST 2110 : sur un réseau média (A ou B), ou dans une plage ST 2110.
+fn is_2110(s: &App, def: &crate::switches::SwitchDef) -> bool {
+    def.net != crate::switches::Side::Other || {
+        let inv = s.inv.read().unwrap();
+        inventory::range_in(&inv.ranges, &def.host).is_some_and(|r| r.st2110)
+    }
+}
+
+/// Le résumé ST 2110 d'un switch et ses vérifications ; la configuration lue à la demande (avec
+/// le droit sur les switchs), sinon d'après l'état seul.
+async fn switch_2110(
+    State(s): State<Arc<App>>,
+    me: User,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    see(&s, &me)?;
+    let defs = s.sw.defs.read().unwrap().clone();
+    let def = defs
+        .iter()
+        .find(|d| d.id == id)
+        .cloned()
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such switch"))?;
+    let cfg = if me.can("network.switches") {
+        s.sw.config(&id).await.ok().map(|t| crate::st2110::conf(&t))
+    } else {
+        None
+    };
+    let states = s.sw.states.read().unwrap();
+    let peers: Vec<crate::st2110::Peer> = defs
+        .iter()
+        .filter(|d| d.id != id)
+        .map(|d| crate::st2110::Peer {
+            names: vec![
+                d.name.clone(),
+                d.host.clone(),
+                states.get(&d.id).map(|x| x.version.hostname.clone()).unwrap_or_default(),
+            ],
+            side: d.net,
+        })
+        .collect();
+    let empty = SwState::default();
+    let st = states.get(&id).unwrap_or(&empty);
+    let mut v = crate::st2110::view(st, def.net, cfg.as_ref(), &peers);
+    v["at"] = json!(now_ms());
     Ok(Json(v))
 }
 
@@ -2044,7 +2207,27 @@ mod tests {
             was: was.into(),
             want: want.into(),
             mode,
+            reserve: false,
         }
+    }
+
+    #[test]
+    fn ranges_made_by_hand() {
+        let mut inv = Inventory::default();
+        inv.learn_ranges(&[Range::of("10.0.0.1".parse().unwrap(), 24, "eno1")]);
+        let new = |range: &str, st2110: bool| RangeIn { range: range.into(), name: "Média".into(), st2110, ..RangeIn::default() };
+        assert_eq!(set_range(&mut inv, new("192.168.50.10-40", true)).unwrap(), "192.168.50.10-192.168.50.40");
+        assert_eq!(set_range(&mut inv, new("192.168.50.10-192.168.50.40", false)).unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(set_range(&mut inv, new("10.0.0.0/33", false)).unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(set_range(&mut inv, new("10.0.0.0/8", false)).unwrap_err().0, StatusCode::BAD_REQUEST);
+        // Une plage vue sur une carte : son nom et ST 2110, pas ses adresses.
+        let edit = RangeIn { was: Some("10.0.0.0/24".into()), range: "10.9.9.0/24".into(), name: "Gestion".into(), st2110: false };
+        assert_eq!(set_range(&mut inv, edit).unwrap(), "10.0.0.0/24");
+        assert_eq!((inv.ranges[0].name.as_str(), inv.ranges[0].manual), ("Gestion", false));
+        // Une plage à la main se déplace.
+        let mv = RangeIn { was: Some("192.168.50.10-192.168.50.40".into()), range: "192.168.50.0/26".into(), name: "Média".into(), st2110: true };
+        assert_eq!(set_range(&mut inv, mv).unwrap(), "192.168.50.0/26");
+        assert!(inv.ranges.iter().any(|r| r.cidr() == "192.168.50.0/26" && r.manual && r.st2110));
     }
 
     #[test]

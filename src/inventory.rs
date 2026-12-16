@@ -16,7 +16,8 @@ use crate::{
     oui,
 };
 
-/// Une plage IPv4 : le réseau d'une carte du serveur (adresse du réseau, préfixe, carte).
+/// Une plage IPv4 : le réseau d'une carte du serveur (adresse du réseau, préfixe, carte), ou une
+/// plage créée à la main (un réseau, ou de `net` à `last`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Range {
@@ -24,6 +25,18 @@ pub struct Range {
     pub prefix: u8,
     /// La carte du serveur (eno1, ens1f0…).
     pub iface: String,
+    /// La dernière adresse d'une plage « de … à … » (`net` la première).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<Ipv4Addr>,
+    /// Son nom (saisi).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Créée à la main (sinon : vue sur une carte du serveur).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
+    /// Une plage ST 2110 : ses équipements sont ST 2110.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub st2110: bool,
 }
 
 impl Default for Range {
@@ -32,6 +45,10 @@ impl Default for Range {
             net: Ipv4Addr::UNSPECIFIED,
             prefix: 32,
             iface: String::new(),
+            last: None,
+            name: String::new(),
+            manual: false,
+            st2110: false,
         }
     }
 }
@@ -51,21 +68,68 @@ impl Range {
             net: Ipv4Addr::from(u32::from(ip) & mask(prefix)),
             prefix: prefix.min(32),
             iface: iface.to_string(),
+            ..Range::default()
         }
     }
 
-    /// `192.168.10.0/24` : la clé de la plage.
+    /// Une plage saisie : `10.0.0.0/24`, `10.0.0.100-10.0.0.199` ou `10.0.0.100-199`.
+    pub fn parse(s: &str) -> Option<Range> {
+        let s = s.trim();
+        if let Some((a, b)) = s.split_once('-') {
+            let first: Ipv4Addr = a.trim().parse().ok()?;
+            let b = b.trim();
+            let last: Ipv4Addr = match b.parse() {
+                Ok(ip) => ip,
+                Err(_) => {
+                    let n: u8 = b.parse().ok()?;
+                    let o = first.octets();
+                    Ipv4Addr::new(o[0], o[1], o[2], n)
+                }
+            };
+            if u32::from(last) < u32::from(first) {
+                return None;
+            }
+            return Some(Range {
+                net: first,
+                last: Some(last),
+                ..Range::default()
+            });
+        }
+        let (ip, p) = s.split_once('/')?;
+        let ip: Ipv4Addr = ip.trim().parse().ok()?;
+        let p: u8 = p.trim().parse().ok().filter(|p| *p <= 32)?;
+        Some(Range::of(ip, p, ""))
+    }
+
+    /// `192.168.10.0/24` (ou `10.0.0.100-10.0.0.199`) : la clé de la plage.
     pub fn cidr(&self) -> String {
-        format!("{}/{}", self.net, self.prefix)
+        match self.last {
+            Some(l) => format!("{}-{}", self.net, l),
+            None => format!("{}/{}", self.net, self.prefix),
+        }
     }
 
     pub fn contains(&self, ip: Ipv4Addr) -> bool {
-        u32::from(ip) & mask(self.prefix) == u32::from(self.net)
+        match self.last {
+            Some(l) => (u32::from(self.net)..=u32::from(l)).contains(&u32::from(ip)),
+            None => u32::from(ip) & mask(self.prefix) == u32::from(self.net),
+        }
+    }
+
+    /// Le nombre d'adresses de la plage (la plus petite qui contient une IP est la sienne).
+    pub fn size(&self) -> u64 {
+        match self.last {
+            Some(l) => u64::from(u32::from(l) - u32::from(self.net)) + 1,
+            None => 1u64 << (32 - u32::from(self.prefix.min(32))),
+        }
     }
 
     /// La première et la dernière adresse utilisables : sans l'adresse du réseau ni la diffusion
-    /// (une /31 ou une /32 : toutes).
+    /// (une /31 ou une /32 : toutes ; une plage « de … à … » : toutes).
     pub fn hosts(&self) -> (u32, u32) {
+        if let Some(l) = self.last {
+            return (u32::from(self.net), u32::from(l));
+        }
         let net = u32::from(self.net) & mask(self.prefix);
         let last = net | !mask(self.prefix);
         if self.prefix >= 31 {
@@ -123,9 +187,13 @@ pub struct Addr {
     pub seen: u64,
     /// Le dernier port de switch où sa MAC a été apprise : `<switch>:<port>`.
     pub at: String,
-    /// Le badge choisi à la main (sinon calculé).
+    /// Le badge choisi à la main (sinon calculé) ; DHCP : l'adresse vient du DHCP, sans IP fixe.
     #[serde(skip_serializing_if = "Mode::is_auto")]
     pub mode: Mode,
+    /// L'IP fixe est donnée par une réservation du serveur DHCP du site (exportée d'ici), sinon
+    /// réglée dans l'équipement.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reserve: bool,
 }
 
 /// Le badge d'une adresse : calculé, ou choisi à la main.
@@ -180,12 +248,15 @@ pub enum Assign {
 pub struct Device {
     pub id: String,
     pub name: String,
-    /// cam, srv, sw, aud, mix, mon, clk, pc, nas, ap, prt, q (inconnu).
+    /// Son type : un code de `api::KINDS` (cam, srv, sw, gw, card…, q : inconnu).
     pub kind: String,
     pub st2110: bool,
     /// L'ID ST 2110 (1 à 254 ; 0 : aucun).
     pub id2110: u32,
-    pub assign: Assign,
+    /// Avant 0.5.3 : comment ses IP fixes étaient données (pour tout l'équipement) ; reprise dans
+    /// `Addr::reserve` au chargement, jamais réécrite.
+    #[serde(skip_serializing)]
+    pub assign: Option<Assign>,
     /// Déclaré à la main.
     pub manual: bool,
     /// Enregistré par quelqu'un (sinon : « Nouveau »).
@@ -222,6 +293,21 @@ impl Device {
     /// Il a des flux dans le plan multicast.
     pub fn has_plan(&self) -> bool {
         !self.mcast.is_empty() || !self.extras.is_empty()
+    }
+
+    /// « Attribution » d'avant 0.5.3 (Réservation DHCP, réglée à la main), pour tout
+    /// l'équipement : reprise adresse par adresse (une IP fixe en réservation DHCP). Vrai si
+    /// quelque chose a changé.
+    pub fn migrate_assign(&mut self) -> bool {
+        let Some(a) = self.assign.take() else {
+            return false;
+        };
+        if a == Assign::Dhcp {
+            for x in self.addrs.iter_mut().filter(|x| !x.want.is_empty()) {
+                x.reserve = true;
+            }
+        }
+        true
     }
 
     /// L'ANC toujours là (0.5.2) : chaque flux qui a une vidéo a son ANC, sauf si une donnée
@@ -373,7 +459,7 @@ pub fn range_in<'a>(ranges: &'a [Range], ip: &str) -> Option<&'a Range> {
     ranges
         .iter()
         .filter(|r| r.contains(ip))
-        .max_by_key(|r| r.prefix)
+        .min_by_key(|r| r.size())
 }
 
 /// La plage d'une adresse : celle de l'IP vue, sinon de l'IP voulue ; "" : aucune.
@@ -406,7 +492,11 @@ impl Inventory {
         }
         let plans = inv.devices.iter_mut().map(Device::migrate_plan).filter(|m| *m).count();
         let anc = inv.devices.iter_mut().map(Device::anc_always).filter(|m| *m).count();
-        if anc > 0 && plans == 0 {
+        let reserved = inv.devices.iter_mut().map(Device::migrate_assign).filter(|m| *m).count();
+        if reserved > 0 {
+            tracing::info!("devices.json: DHCP reservations moved to {reserved} device address(es)");
+        }
+        if (anc > 0 || reserved > 0) && plans == 0 {
             match inv.save(dir) {
                 Ok(()) => tracing::info!("devices.json: ANC on in {anc} plan(s)"),
                 Err(e) => tracing::error!("ERROR cannot save devices.json: {e}"),
@@ -450,9 +540,8 @@ impl Inventory {
 
     fn sort_ranges(&mut self) {
         self.ranges
-            .sort_by_key(|r| (u32::from(r.net), std::cmp::Reverse(r.prefix)));
-        self.ranges
-            .dedup_by(|a, b| a.net == b.net && a.prefix == b.prefix);
+            .sort_by_key(|r| (u32::from(r.net), std::cmp::Reverse(r.size())));
+        self.ranges.dedup_by(|a, b| a.cidr() == b.cidr());
     }
 
     /// Les plages des cartes du serveur, ajoutées aux plages connues (la carte mise à jour) ;
@@ -463,7 +552,7 @@ impl Inventory {
             match self
                 .ranges
                 .iter_mut()
-                .find(|x| x.net == r.net && x.prefix == r.prefix)
+                .find(|x| x.last.is_none() && x.net == r.net && x.prefix == r.prefix)
             {
                 Some(x) => x.iface = r.iface.clone(),
                 None => self.ranges.push(r.clone()),
@@ -471,6 +560,29 @@ impl Inventory {
         }
         self.sort_ranges();
         self.ranges != before
+    }
+
+    /// Les équipements qui ont une adresse dans une plage ST 2110 deviennent ST 2110 (jamais
+    /// l'inverse : un équipement marqué à la main le reste). Vrai si quelque chose a changé.
+    pub fn mark_2110(&mut self) -> bool {
+        let media: Vec<Range> = self.ranges.iter().filter(|r| r.st2110).cloned().collect();
+        if media.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for d in &mut self.devices {
+            if !d.st2110
+                && d.addrs.iter().any(|a| {
+                    [a.ip.as_str(), a.want.as_str()]
+                        .iter()
+                        .any(|ip| ip.parse().is_ok_and(|ip| media.iter().any(|r| r.contains(ip))))
+                })
+            {
+                d.st2110 = true;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// La plage d'une adresse ("" : aucune).
@@ -494,9 +606,19 @@ impl Inventory {
     pub fn free(&self, own: &[Ipv4Addr]) -> BTreeMap<String, Vec<Gap>> {
         let mut taken = self.taken();
         taken.extend(own.iter().map(|ip| u32::from(*ip)));
+        // Une IP d'une plage plus petite contenue (une plage « de … à … » dans un réseau) est
+        // libre dans celle-là seulement.
         self.ranges
             .iter()
-            .map(|r| (r.cidr(), free_gaps(r, &taken)))
+            .map(|r| {
+                let (lo, hi) = r.hosts();
+                let mut t = taken.clone();
+                for x in self.ranges.iter().filter(|x| x.size() < r.size()) {
+                    let (a, b) = x.hosts();
+                    t.extend(a.max(lo)..=b.min(hi));
+                }
+                (r.cidr(), free_gaps(r, &t))
+            })
             .collect()
     }
 
@@ -589,24 +711,27 @@ impl Inventory {
     /// DHCP vus par le snooping des switchs.
     pub fn flags(&self, now: u64, window: u64, leases: &Leases) -> BTreeMap<String, Flags> {
         let online = |a: &Addr| a.seen > 0 && now.saturating_sub(a.seen) <= window;
-        let keys: Vec<Vec<String>> = self
-            .devices
-            .iter()
-            .map(|d| d.addrs.iter().map(|a| self.key(a)).collect())
-            .collect();
         // Les plages où sont la plupart des équipements ST 2110 en ligne : un équipement ST 2110
         // en ligne sans rien dans l'une d'elles y est « Absent ».
         let live: Vec<usize> = (0..self.devices.len())
             .filter(|&x| self.devices[x].st2110 && self.devices[x].addrs.iter().any(online))
             .collect();
+        // Une adresse compte aussi dans les plages qui contiennent la sienne (une plage « de … à … »
+        // dans un réseau).
+        let cover: Vec<BTreeSet<String>> = self
+            .devices
+            .iter()
+            .map(|d| {
+                d.addrs
+                    .iter()
+                    .filter_map(|a| a.shown().parse::<Ipv4Addr>().ok())
+                    .flat_map(|ip| self.ranges.iter().filter(move |r| r.contains(ip)).map(Range::cidr))
+                    .collect()
+            })
+            .collect();
         let mut count: BTreeMap<&str, usize> = BTreeMap::new();
         for &x in &live {
-            let set: BTreeSet<&str> = keys[x]
-                .iter()
-                .map(String::as_str)
-                .filter(|k| !k.is_empty())
-                .collect();
-            for k in set {
+            for k in &cover[x] {
                 *count.entry(k).or_default() += 1;
             }
         }
@@ -641,7 +766,7 @@ impl Inventory {
             }
             if d.st2110 && f.online {
                 for k in &needed {
-                    if !keys[x].iter().any(|y| y == k) {
+                    if !cover[x].contains(*k) {
                         f.absent.push(k.to_string());
                         f.nofix = true;
                     }
@@ -711,13 +836,10 @@ impl Inventory {
     pub fn reservations(&self) -> Vec<(String, String, String)> {
         let mut v = Vec::new();
         for d in &self.devices {
-            if d.assign != Assign::Dhcp {
-                continue;
-            }
             let mut list: Vec<&Addr> = d
                 .addrs
                 .iter()
-                .filter(|a| !a.mac.is_empty() && a.want.parse::<Ipv4Addr>().is_ok())
+                .filter(|a| a.reserve && !a.mac.is_empty() && a.want.parse::<Ipv4Addr>().is_ok())
                 .collect();
             list.sort_by_key(|a| ip_num(&a.want));
             let base = match slug(d.label()) {
@@ -1013,6 +1135,55 @@ pub mod tests {
     }
 
     #[test]
+    fn ranges_by_hand() {
+        let r = Range::parse("10.0.0.100-150").unwrap();
+        assert_eq!((r.cidr(), r.size()), ("10.0.0.100-10.0.0.150".to_string(), 51));
+        assert!(r.contains("10.0.0.150".parse().unwrap()) && !r.contains("10.0.0.151".parse().unwrap()));
+        assert_eq!(Range::parse("10.0.1.7/24").unwrap().cidr(), "10.0.1.0/24");
+        assert!(Range::parse("10.0.0.9-10.0.0.1").is_none() && Range::parse("10.0.0/24").is_none());
+        let mut inv = Inventory::default();
+        inv.learn_ranges(&[Range::of("10.0.0.1".parse().unwrap(), 24, "eno1")]);
+        inv.ranges.push(Range { st2110: true, manual: true, ..r });
+        inv.learn_ranges(&[]);
+        // La plus petite plage qui contient l'adresse est la sienne.
+        assert_eq!(range_in(&inv.ranges, "10.0.0.120").unwrap().cidr(), "10.0.0.100-10.0.0.150");
+        assert_eq!(range_in(&inv.ranges, "10.0.0.20").unwrap().cidr(), "10.0.0.0/24");
+        // Ses IP libres ne le sont pas aussi dans le réseau qui la contient.
+        let free = inv.free(&[]);
+        assert_eq!(gaps_len(&free["10.0.0.100-10.0.0.150"]), 51);
+        assert_eq!(gaps_len(&free["10.0.0.0/24"]), 254 - 51);
+        // Une plage ST 2110 : ses équipements le deviennent.
+        inv.devices.push(Device {
+            id: "x".into(),
+            addrs: vec![Addr { ip: "10.0.0.120".into(), ..Addr::default() }],
+            ..Device::default()
+        });
+        inv.devices.push(Device {
+            id: "y".into(),
+            addrs: vec![Addr { want: "10.0.0.20".into(), ..Addr::default() }],
+            ..Device::default()
+        });
+        assert!(inv.mark_2110());
+        assert!(inv.devices[0].st2110 && !inv.devices[1].st2110);
+        assert!(!inv.mark_2110());
+    }
+
+    #[test]
+    fn reservations_by_address() {
+        let old = r#"{"devices":[{"id":"a","assign":"dhcp","addrs":[{"mac":"00:11:22:33:44:55","ip":"10.0.0.5","want":"10.0.0.5"},{"mac":"00:11:22:33:44:56","ip":"10.0.0.6"}]},
+            {"id":"b","assign":"manual","addrs":[{"mac":"00:11:22:33:44:57","want":"10.0.0.7"}]}]}"#;
+        let mut inv: Inventory = serde_json::from_str(old).unwrap();
+        assert!(inv.devices.iter_mut().all(Device::migrate_assign));
+        assert_eq!(inv.devices[0].addrs.iter().map(|a| a.reserve).collect::<Vec<_>>(), [true, false]);
+        assert!(!inv.devices[1].addrs[0].reserve);
+        assert_eq!(inv.reservations().len(), 1);
+        // Plus d'« Attribution » écrite : la reprise ne se refait pas.
+        let again: Inventory = serde_json::from_str(&serde_json::to_string(&inv).unwrap()).unwrap();
+        assert!(again.devices.iter().all(|d| d.assign.is_none()));
+        assert!(again.devices[0].addrs[0].reserve);
+    }
+
+    #[test]
     fn ranges_and_keys() {
         let r = Range::of("192.168.10.77".parse().unwrap(), 23, "ens1f0");
         assert_eq!(r.cidr(), "192.168.10.0/23");
@@ -1215,9 +1386,13 @@ pub mod tests {
             "Poste",
             &[("18:66:da:31:02:10", "10.0.0.150", "10.0.0.150")],
         ));
-        let mut m = dev("Mélangeur", &[("00:0f:9b:44:10:02", "", "10.0.0.40")]);
-        m.assign = Assign::Manual;
-        inv.devices.push(m);
+        // Réglée dans l'équipement : pas de réservation.
+        inv.devices.push(dev("Mélangeur", &[("00:0f:9b:44:10:02", "", "10.0.0.40")]));
+        for d in inv.devices.iter_mut().filter(|d| d.name != "Mélangeur") {
+            for a in &mut d.addrs {
+                a.reserve = true;
+            }
+        }
         let r = inv.reservations();
         assert_eq!(r.len(), 4);
         let d = dnsmasq(&r);

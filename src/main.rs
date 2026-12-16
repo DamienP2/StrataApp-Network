@@ -15,6 +15,7 @@ mod plan;
 mod ports;
 mod scan;
 mod ssh;
+mod st2110;
 mod store;
 mod switches;
 mod topology;
@@ -260,6 +261,7 @@ impl App {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(hostname);
             own_device(&mut inv, &nets, &server, media);
+            inv.mark_2110();
         }
         self.save_inv();
         // Les noms des adresses vues (pas celles du serveur), depuis l'adresse du serveur dans

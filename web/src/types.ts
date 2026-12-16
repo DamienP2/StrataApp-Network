@@ -3,7 +3,7 @@ import type { EssKey } from './plan';
 /** Le réseau multicast d'un switch : A, B, ou aucun (`g`). */
 export type Side = 'a' | 'b' | 'g';
 export type Cell = 'none' | 'fixed' | 'unset' | 'dhcp' | 'diff' | 'conflict';
-/** Le badge d'une adresse : calculé, ou choisi à la main. */
+/** Le badge d'une adresse : calculé, ou choisi (DHCP : sans IP fixe). */
 export type Mode = 'auto' | 'fixed' | 'dhcp';
 /** D'où vient un nom trouvé sur le réseau. */
 export type NameSrc = 'lldp' | 'dns' | 'mdns' | 'netbios';
@@ -30,6 +30,14 @@ export interface IpRange {
   free: number;
   /** Les IP libres, en intervalles `[première, dernière]`, dans l'ordre. */
   gaps: [string, string][];
+  /** Son nom saisi. */
+  name: string;
+  /** Créée à la main (sinon : vue sur une carte du serveur). */
+  manual: boolean;
+  /** Ses équipements sont ST 2110. */
+  st2110: boolean;
+  /** Le nombre d'adresses. */
+  size: number;
 }
 
 /** Une adresse d'un équipement. */
@@ -42,6 +50,8 @@ export interface AddrView {
   seen: number;
   at: string;
   mode: Mode;
+  /** L'IP fixe par une réservation DHCP. */
+  reserve: boolean;
   cell: Cell;
   /** Le switch dont le snooping DHCP a vu le bail. */
   by: string;
@@ -58,7 +68,6 @@ export interface Device {
   mac: string;
   st2110: boolean;
   id2110: number;
-  assign: 'dhcp' | 'manual';
   manual: boolean;
   known: boolean;
   seen: number;
@@ -231,6 +240,8 @@ export interface SwitchFull extends SwitchSum {
   ptpPorts: [string, string][];
   vlans?: Vlan[];
   faceplate?: Faceplate;
+  /** Un switch média (réseau A ou B, ou dans une plage ST 2110) : l'onglet 2110. */
+  st2110?: boolean;
 }
 
 /** La façade d'un switch : celle de son modèle (catalogue), sinon bâtie d'après ses ports. */
