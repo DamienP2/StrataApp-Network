@@ -673,6 +673,9 @@ async fn switch(
     v["mcast"] = json!(groups);
     v["log"] = json!(st.log);
     v["vlans"] = json!(st.vlans);
+    // La façade : celle du modèle reconnu (catalogue), sinon bâtie d'après les ports.
+    let eth: Vec<(String, u64)> = st.ports.iter().map(|p| (p.name.clone(), p.speed)).collect();
+    v["faceplate"] = json!(crate::faceplate::of(&[&st.version.model], &eth));
     v["ptpPorts"] = json!(st.ptp.ports);
     Ok(Json(v))
 }

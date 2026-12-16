@@ -230,6 +230,30 @@ export interface SwitchFull extends SwitchSum {
   log: SwEvent[];
   ptpPorts: [string, string][];
   vlans?: Vlan[];
+  faceplate?: Faceplate;
+}
+
+/** La façade d'un switch : celle de son modèle (catalogue), sinon bâtie d'après ses ports. */
+export interface Faceplate {
+  model: string | null;
+  id: string;
+  vendor: string;
+  part: string;
+  source: string;
+  portsSource: string;
+  driver: boolean;
+  verified: { ports: boolean; layout: boolean } | null;
+  note: string;
+  units: { name: string; blocks: FaceBlock[] }[];
+}
+
+export interface FaceBlock {
+  kind: string;
+  rows: number;
+  order: string;
+  group: number;
+  uplink: boolean;
+  slots: { label: string; port: string | null; subs: string[] }[];
 }
 
 export interface TNode {

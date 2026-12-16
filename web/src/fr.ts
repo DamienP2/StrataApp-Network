@@ -92,6 +92,7 @@ export const fr: Record<string, string> = {
   Log: 'Journal',
   Untagged: 'Non tagués',
   Switching: 'Commutation',
+  'Faceplate not checked': 'Façade non vérifiée',
   Settings: 'Réglages',
   Enabled: 'Activé',
   Disabled: 'Coupé',

@@ -5,6 +5,7 @@ import { FileText, Search } from 'lucide-react';
 import { Empty, Field, Modal, Segmented, confirmDialog, t, toast } from '@strata/ui';
 import { api } from './api';
 import { friendly } from './errors';
+import { Faceplate } from './Faceplate';
 import { usePoll } from './poll';
 import { ESS_LABEL } from './plan';
 import { SECTIONS, configSections, filterBlocks, portRanges } from './swconfig';
@@ -14,10 +15,6 @@ import { BottomTabs, Dot, Kpi, SwitchIcon, clock, gbps, speedText, uptime } from
 type Tab = 'ports' | 'mc' | 'vlan' | 'ptp' | 'log';
 
 const portTone = (p: Port) => (p.state === 'up' ? 'ok' : p.state === 'err' ? 'bad' : p.state === 'warn' ? 'warn' : undefined);
-
-function portNo(name: string): string {
-  return name.split('/').slice(1).join('/') || name;
-}
 
 /** L'essence du plan d'un groupe : « Mélangeur · Flux 2 · Audio 1 », « … · 2110-41 » hors flux. */
 function flowText(f: NonNullable<McastGroup['flow']>): string {
@@ -144,14 +141,6 @@ function SwitchView({
   onEdit: () => void;
   onConfig: () => void;
 }) {
-  const eth = s.ports.filter((p) => p.name.startsWith('Eth'));
-  const big = eth.filter((p) => p.speed >= 40e9 || Number(portNo(p.name)) > 48);
-  const small = eth.filter((p) => !big.includes(p));
-  const cell = (p: Port) => (
-    <div key={p.name} className={`nw-prt ${big.includes(p) ? 'q' : ''} ${p.state} ${p.name === port ? 'sel' : ''}`} title={[p.name, p.device].filter(Boolean).join(' · ')} onClick={() => onPort(p.name)}>
-      {portNo(p.name)}
-    </div>
-  );
   const ptp = s.ptp;
   const ptpText = ptp.clock ? `${ptp.clock}${ptp.slave ? ` · ${ptp.locked ? t('locked') : t('unlocked')}` : ''}` : '—';
   let body = null;
@@ -348,30 +337,7 @@ function SwitchView({
         <Kpi label="PTP" value={<span className="nw-kpi-text">{ptpText}</span>} />
         <Kpi label={t('CPU · Temp.')} value={s.cpu !== null ? `${Math.round(s.cpu)} %` : '—'} unit={s.temp !== null ? `${Math.round(s.temp)} °C` : undefined} />
       </div>
-      {eth.length > 0 && (
-        <div className="nw-front">
-          {small.length > 0 && <div className="nw-grp">{small.map(cell)}</div>}
-          {big.length > 0 && <div className="nw-grp">{big.map(cell)}</div>}
-          <div className="nw-lg">
-            <span>
-              <i className="up" />
-              {t('Active')}
-            </span>
-            <span>
-              <i className="warn" />
-              {t('Warning')}
-            </span>
-            <span>
-              <i className="err" />
-              {t('Errors')}
-            </span>
-            <span>
-              <i />
-              {t('Free')}
-            </span>
-          </div>
-        </div>
-      )}
+      {s.faceplate && s.ports.length > 0 && <Faceplate face={s.faceplate} ports={s.ports} vlans={s.vlans ?? []} sel={port} onPort={onPort} />}
       {body && <div className="nw-card">{body}</div>}
     </>
   );

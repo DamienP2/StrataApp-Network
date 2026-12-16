@@ -1,0 +1,117 @@
+// La façade d'un switch : ses cages comme sur l'appareil, remplies de la couleur de leur VLAN
+// (rayures pour un trunk), vides si le lien est coupé ; la légende des VLAN met leurs ports en
+// avant. Un clic sur une cage ouvre la fiche du port.
+import { useState } from 'react';
+import { t } from '@strata/ui';
+import { groups, place, portFill, portVlans, vlanColor, type PortVlans } from './face';
+import type { FaceBlock, Faceplate as Face, Port, Vlan } from './types';
+
+const MODE: Record<string, string> = { access: 'Access', trunk: 'Trunk', routed: 'Routed' };
+
+function tip(p: Port | undefined, name: string, v: PortVlans, vlans: Vlan[]): string {
+  const vname = (id: number) => {
+    const x = vlans.find((y) => y.id === id);
+    return x?.name ? `${id} ${x.name}` : String(id);
+  };
+  const state = !p ? '' : !p.adminUp ? 'Admin down' : p.up ? t('Link up') : t('Link down');
+  return [
+    [name, state].filter(Boolean).join(' · '),
+    [t(MODE[v.mode]), v.vlans.map(vname).join(', ')].filter(Boolean).join(' · '),
+    v.native !== null ? `${t('Native VLAN')} ${vname(v.native)}` : '',
+    p?.device ?? '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function Faceplate({ face, ports, vlans, sel, onPort }: { face: Face; ports: Port[]; vlans: Vlan[]; sel: string | null; onPort: (name: string) => void }) {
+  const [hi, setHi] = useState<number | null>(null);
+  const byName = new Map(ports.map((p) => [p.name, p]));
+  const info = (name: string) => portVlans(name, byName.get(name)?.vlan ?? '', vlans);
+  const count = (id: number) => ports.filter((p) => info(p.name).vlans.includes(id)).length;
+  const cage = (name: string | null, label: string, mini = false) => {
+    if (!name)
+      return (
+        <div className={`nw-fp-cage none ${mini ? 'mini' : ''}`} key={label}>
+          {!mini && label}
+        </div>
+      );
+    const p = byName.get(name);
+    const v = info(name);
+    const off = !p || !p.up;
+    const dim = hi !== null && !v.vlans.includes(hi);
+    const cls = ['nw-fp-cage', off ? 'off' : '', v.mode === 'trunk' && !off ? 't' : '', dim ? 'dim' : '', sel === name ? 'sel' : '', mini ? 'mini' : '', p && (p.state === 'err' || p.state === 'warn') ? p.state : '']
+      .filter(Boolean)
+      .join(' ');
+    return (
+      <div key={name} className={cls} style={off ? undefined : { background: portFill(v.vlans) || undefined }} title={tip(p, name, v, vlans)} onClick={() => onPort(name)}>
+        {!mini && label}
+      </div>
+    );
+  };
+  const block = (b: FaceBlock, k: number) => (
+    <div key={k} className={`nw-fp-blk ${b.uplink ? 'up' : ''}`}>
+      {groups(b.slots, b.group).map((g, gi) => {
+        const rows = Math.max(1, b.rows);
+        const cols = Math.max(...g.map((_, i) => place(i, g.length, rows, b.order).col)) + 1;
+        return (
+          <div key={gi} className="nw-fp-grp" style={{ gridTemplateColumns: `repeat(${cols}, auto)`, gridTemplateRows: `auto repeat(${rows}, auto) auto` }}>
+            {g.map((s, i) => {
+              const at = place(i, g.length, rows, b.order);
+              const top = at.row === 0;
+              const bottom = rows > 1 && at.row === rows - 1;
+              const pos = { gridColumn: at.col + 1 };
+              return [
+                top && (
+                  <span key={`t${s.label}`} className="nw-fp-n" style={{ ...pos, gridRow: 1 }}>
+                    {s.label}
+                  </span>
+                ),
+                <div key={`c${s.label}`} style={{ ...pos, gridRow: at.row + 2 }} className="nw-fp-slot">
+                  {s.subs.length && !s.port ? <div className="nw-fp-break">{s.subs.map((x) => cage(x, x, true))}</div> : cage(s.port, rows > 2 && !top && !bottom ? s.label : '')}
+                </div>,
+                bottom && (
+                  <span key={`b${s.label}`} className="nw-fp-n" style={{ ...pos, gridRow: rows + 2 }}>
+                    {s.label}
+                  </span>
+                ),
+              ];
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+  const shown = vlans.filter((v) => count(v.id) > 0);
+  return (
+    <div className="nw-fp">
+      <div className="nw-fp-faces">
+        {face.units.map((u, i) => (
+          <div key={`${u.name}-${i}`} className="nw-fp-face">
+            {(face.units.length > 1 || u.name) && <span className="nw-fp-unit nw-mono">{u.name}</span>}
+            {u.blocks.map(block)}
+          </div>
+        ))}
+      </div>
+      <div className="nw-fp-foot">
+        <div className="nw-fp-legend">
+          {shown.map((v) => (
+            <button key={v.id} type="button" className={`nw-fp-v ${hi === v.id ? 'on' : ''}`} onClick={() => setHi(hi === v.id ? null : v.id)}>
+              <i style={{ background: vlanColor(v.id) }} />
+              <span className="nw-mono">{v.id}</span>
+              {v.name && <span>{v.name}</span>}
+              <small className="nw-mono">{count(v.id)}</small>
+            </button>
+          ))}
+        </div>
+        <span className="nw-sp" />
+        {face.model && (
+          <a className="nw-fp-model nw-muted" href={face.source} target="_blank" rel="noopener noreferrer" title={face.verified?.layout ? undefined : t('Faceplate not checked')}>
+            {`${face.vendor} ${face.model}`}
+            {!face.verified?.layout && ' ≈'} ↗
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}

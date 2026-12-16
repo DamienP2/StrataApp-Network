@@ -5,6 +5,7 @@
 mod api;
 mod core;
 mod demo;
+mod faceplate;
 mod inventory;
 mod multicast;
 mod names;

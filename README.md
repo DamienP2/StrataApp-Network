@@ -63,7 +63,12 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
 - **Switchs** : Cisco Nexus relevés en SSH toutes les 10 s (NX-OS, commandes `| json`) : version,
   interfaces et erreurs, groupes IGMP et routes multicast, PTP, voisins LLDP, table MAC,
   ressources, températures, VLAN (`show vlan brief`, `show interface trunk`). Façade des ports,
-  journal, coupure d'un port. Un clic sur un port ouvre sa fiche, en lecture seule : état
+  journal, coupure d'un port. La façade : les cages comme sur l'appareil (blocs, rangées,
+  numéros au-dessus et au-dessous, uplinks à part, une façade par membre de pile ou module),
+  remplies de la couleur de leur VLAN (une couleur fixe par n° ; trunk : rayures de ses VLAN et
+  « T », gris au-delà de 4 ; lien coupé : vide), un point pour les erreurs ; infobulle (port,
+  état, mode, VLAN, natif, voisin) ; la légende des VLAN (n°, nom, nombre de ports) met les ports
+  d'un VLAN en avant. Un clic sur un port ouvre sa fiche, en lecture seule : état
   (admin, lien), description, vitesse, duplex, MTU, module, FEC ; mode (accès, trunk, routé), VLAN
   ou VLAN natif et permis, agrégat, spanning-tree ; adresses IP, VRF, PIM d'un port routé ; PTP
   (état, réglages) ; politiques QoS ; voisin LLDP ; groupes multicast ; erreurs. La configuration
@@ -134,6 +139,21 @@ Par défaut : `239.{E}{R}.{ID}.{F}`, port = partie ST 2110 × 1000.
 Au-delà de F 254 : 3e octet = ID + (F − 1) div 254, 4e = (F − 1) mod 254 + 1 ; chaque ID ainsi
 pris est réservé à l'équipement. Exemple : ID 30, flux 150 → Audio 2 F 300 →
 `239.31.31.46` / `239.32.31.46`, port 30000.
+
+## Catalogue des façades
+
+`catalog/switches.json` (lu à la compilation) : 23 modèles courants en régie (Cisco Nexus et
+Catalyst, Arista, Juniper EX, Netgear AV M4250 / M4300 / M4350, Aruba CX), chacun avec ses blocs
+de ports dans l'ordre de la façade (type, nom des interfaces, numéros, rangées, ordre colonne ou
+rangée, groupes, uplink, module facultatif), la fiche du constructeur et la source des ports
+(NetBox device-type library, ou la fiche). `verified.ports` : nombre, type et noms vérifiés à la
+source ; `verified.layout` : rangées et ordre vus sur une image de la façade (Nexus 93180YC-FX/FX3,
+93108TC-FX3P, 9348GC-FXP, 9336C-FX2, Catalyst 9300-48P, 9200L-48P-4X, Arista 7050SX3-48YC8,
+7050CX3-32S) ; les autres sont marqués « ≈ ». Le modèle est reconnu d'après le texte que le switch
+donne (`show version`, plus tard sysDescr / LLDP) : la plus longue correspondance, non suivie d'une
+lettre ou d'un chiffre. Un modèle inconnu : une façade bâtie d'après ses ports (un module par
+préfixe, interfaces éclatées dans leur cage, un bloc par débit). Seul NX-OS a un pilote : les
+autres marques s'affichent si on les branche un jour, sans pouvoir s'y connecter aujourd'hui.
 
 ## Identifiants des switchs
 

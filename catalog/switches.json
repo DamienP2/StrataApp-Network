@@ -1,0 +1,906 @@
+{
+ "about": "Façades des switchs : blocs de ports dans l'ordre de la façade, de gauche à droite. name : le nom de l'interface ({n} le numéro, {m} le membre de pile à partir de 1, {m0} à partir de 0, * : n'importe quel type). order col : 1 en haut, 2 en bas, 3 en haut… ; row : la rangée du haut d'abord. group : ports par groupe visuel. verified.ports : nombre, type et noms vérifiés à la source (portsSource) ; verified.layout : rangées et ordre vus sur une image de la façade.",
+ "models": [
+  {
+   "id": "cisco-n9k-c93180yc-fx3",
+   "vendor": "Cisco",
+   "model": "Nexus 93180YC-FX3",
+   "part": "N9K-C93180YC-FX3",
+   "match": [
+    "93180YC-FX3"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/nexus-9000-series-switches/datasheet-c78-744052.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/N9K-C93180YC-FX3.yaml",
+   "verified": {
+    "ports": true,
+    "layout": true
+   },
+   "driver": true,
+   "blocks": [
+    {
+     "type": "SFP28",
+     "name": "Ethernet1/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 16
+    },
+    {
+     "type": "QSFP28",
+     "name": "Ethernet1/{n}",
+     "from": 49,
+     "count": 6,
+     "rows": 2,
+     "order": "col",
+     "group": 2,
+     "uplink": true
+    }
+   ],
+   "note": "Façade vue sur l'image NetBox (étiquetée 93180YC-FX, même façade)."
+  },
+  {
+   "id": "cisco-n9k-c93180yc-fx",
+   "vendor": "Cisco",
+   "model": "Nexus 93180YC-FX",
+   "part": "N9K-C93180YC-FX",
+   "match": [
+    "93180YC-FX"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/nexus-9000-series-switches/datasheet-c78-742284.html",
+   "portsSource": "https://www.cisco.com/c/en/us/products/collateral/switches/nexus-9000-series-switches/datasheet-c78-742284.html",
+   "verified": {
+    "ports": true,
+    "layout": true
+   },
+   "driver": true,
+   "blocks": [
+    {
+     "type": "SFP28",
+     "name": "Ethernet1/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 16
+    },
+    {
+     "type": "QSFP28",
+     "name": "Ethernet1/{n}",
+     "from": 49,
+     "count": 6,
+     "rows": 2,
+     "order": "col",
+     "group": 2,
+     "uplink": true
+    }
+   ]
+  },
+  {
+   "id": "cisco-n9k-c93108tc-fx3p",
+   "vendor": "Cisco",
+   "model": "Nexus 93108TC-FX3P",
+   "part": "N9K-C93108TC-FX3P",
+   "match": [
+    "93108TC-FX3P"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/nexus-9000-series-switches/datasheet-c78-744052.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/N9K-C93108TC-FX3P.yaml",
+   "verified": {
+    "ports": true,
+    "layout": true
+   },
+   "driver": true,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "Ethernet1/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 16
+    },
+    {
+     "type": "QSFP28",
+     "name": "Ethernet1/{n}",
+     "from": 49,
+     "count": 6,
+     "rows": 2,
+     "order": "col",
+     "group": 2,
+     "uplink": true
+    }
+   ],
+   "note": "Façade vue sur l'image NetBox (étiquetée 93108TC-FX, même façade)."
+  },
+  {
+   "id": "cisco-n9k-c9348gc-fxp",
+   "vendor": "Cisco",
+   "model": "Nexus 9348GC-FXP",
+   "part": "N9K-C9348GC-FXP",
+   "match": [
+    "9348GC-FXP"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/nexus-9000-series-switches/datasheet-c78-742284.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/N9K-C9348GC-FXP.yaml",
+   "verified": {
+    "ports": true,
+    "layout": true
+   },
+   "driver": true,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "Ethernet1/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "SFP28",
+     "name": "Ethernet1/{n}",
+     "from": 49,
+     "count": 4,
+     "rows": 2,
+     "order": "col",
+     "group": 4,
+     "uplink": true
+    },
+    {
+     "type": "QSFP28",
+     "name": "Ethernet1/{n}",
+     "from": 53,
+     "count": 2,
+     "rows": 2,
+     "order": "col",
+     "group": 2,
+     "uplink": true
+    }
+   ]
+  },
+  {
+   "id": "cisco-n9k-c9336c-fx2",
+   "vendor": "Cisco",
+   "model": "Nexus 9336C-FX2",
+   "part": "N9K-C9336C-FX2",
+   "match": [
+    "9336C-FX2"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/nexus-9000-series-switches/datasheet-c78-742282.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/N9K-C9336C-FX2.yaml",
+   "verified": {
+    "ports": true,
+    "layout": true
+   },
+   "driver": true,
+   "blocks": [
+    {
+     "type": "QSFP28",
+     "name": "Ethernet1/{n}",
+     "from": 1,
+     "count": 36,
+     "rows": 2,
+     "order": "col"
+    }
+   ]
+  },
+  {
+   "id": "cisco-c9300-48p",
+   "vendor": "Cisco",
+   "model": "Catalyst 9300-48P",
+   "part": "C9300-48P",
+   "match": [
+    "C9300-48P"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/catalyst-9300-series-switches/nb-06-cat9300-ser-data-sheet-cte-en.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/C9300-48P.yaml",
+   "verified": {
+    "ports": true,
+    "layout": true
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "GigabitEthernet{m}/0/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "NM",
+     "name": "*{m}/1/{n}",
+     "from": 1,
+     "count": 8,
+     "rows": 2,
+     "order": "col",
+     "group": 8,
+     "uplink": true,
+     "optional": true
+    }
+   ],
+   "note": "Module réseau (NM-4G, NM-8X, NM-2Q…) : ses ports s'il est présent."
+  },
+  {
+   "id": "cisco-c9300-48t",
+   "vendor": "Cisco",
+   "model": "Catalyst 9300-48T",
+   "part": "C9300-48T",
+   "match": [
+    "C9300-48T"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/catalyst-9300-series-switches/nb-06-cat9300-ser-data-sheet-cte-en.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/C9300-48T.yaml",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "GigabitEthernet{m}/0/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "NM",
+     "name": "*{m}/1/{n}",
+     "from": 1,
+     "count": 8,
+     "rows": 2,
+     "order": "col",
+     "group": 8,
+     "uplink": true,
+     "optional": true
+    }
+   ],
+   "note": "Façade supposée comme la 9300-48P (même famille), non vue."
+  },
+  {
+   "id": "cisco-c9300-48u",
+   "vendor": "Cisco",
+   "model": "Catalyst 9300-48U",
+   "part": "C9300-48U",
+   "match": [
+    "C9300-48U"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/catalyst-9300-series-switches/nb-06-cat9300-ser-data-sheet-cte-en.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/C9300-48U.yaml",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "GigabitEthernet{m}/0/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "NM",
+     "name": "*{m}/1/{n}",
+     "from": 1,
+     "count": 8,
+     "rows": 2,
+     "order": "col",
+     "group": 8,
+     "uplink": true,
+     "optional": true
+    }
+   ],
+   "note": "Façade supposée comme la 9300-48P (même famille), non vue."
+  },
+  {
+   "id": "cisco-c9300-24t",
+   "vendor": "Cisco",
+   "model": "Catalyst 9300-24T",
+   "part": "C9300-24T",
+   "match": [
+    "C9300-24T"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/catalyst-9300-series-switches/nb-06-cat9300-ser-data-sheet-cte-en.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/C9300-24T.yaml",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "GigabitEthernet{m}/0/{n}",
+     "from": 1,
+     "count": 24,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "NM",
+     "name": "*{m}/1/{n}",
+     "from": 1,
+     "count": 8,
+     "rows": 2,
+     "order": "col",
+     "group": 8,
+     "uplink": true,
+     "optional": true
+    }
+   ],
+   "note": "Façade supposée comme la 9300-48P (même famille), non vue."
+  },
+  {
+   "id": "cisco-c9300x-48hx",
+   "vendor": "Cisco",
+   "model": "Catalyst 9300X-48HX",
+   "part": "C9300X-48HX",
+   "match": [
+    "C9300X-48HX"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/catalyst-9300-series-switches/nb-06-cat9300-ser-data-sheet-cte-en.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/C9300X-48HX.yaml",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "TenGigabitEthernet{m}/0/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "NM",
+     "name": "*{m}/1/{n}",
+     "from": 1,
+     "count": 8,
+     "rows": 2,
+     "order": "col",
+     "group": 8,
+     "uplink": true,
+     "optional": true
+    }
+   ],
+   "note": "Façade supposée comme la 9300-48P (même famille), non vue."
+  },
+  {
+   "id": "cisco-c9200l-48p-4x",
+   "vendor": "Cisco",
+   "model": "Catalyst 9200L-48P-4X",
+   "part": "C9200L-48P-4X",
+   "match": [
+    "C9200L-48P-4X"
+   ],
+   "source": "https://www.cisco.com/c/en/us/products/collateral/switches/catalyst-9200-series-switches/nb-06-cat9200-ser-data-sheet-cte-en.html",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Cisco/C9200L-48P-4X.yaml",
+   "verified": {
+    "ports": true,
+    "layout": true
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "GigabitEthernet{m}/0/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "SFP+",
+     "name": "TenGigabitEthernet{m}/1/{n}",
+     "from": 1,
+     "count": 4,
+     "rows": 1,
+     "order": "col",
+     "group": 4,
+     "uplink": true
+    }
+   ]
+  },
+  {
+   "id": "arista-dcs-7050sx3-48yc8",
+   "vendor": "Arista",
+   "model": "7050SX3-48YC8",
+   "part": "DCS-7050SX3-48YC8",
+   "match": [
+    "7050SX3-48YC8"
+   ],
+   "source": "https://www.arista.com/assets/data/pdf/Datasheets/7050X3-Datasheet.pdf",
+   "portsSource": "https://netboxlabs.com/ndx/arista/arista-dcs-7050sx3-48yc8-f/",
+   "verified": {
+    "ports": true,
+    "layout": true
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "SFP28",
+     "name": "Ethernet{n}",
+     "from": 1,
+     "count": 24,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "QSFP28",
+     "name": "Ethernet{n}",
+     "from": 49,
+     "count": 8,
+     "rows": 2,
+     "order": "col",
+     "group": 8,
+     "uplink": true
+    },
+    {
+     "type": "SFP28",
+     "name": "Ethernet{n}",
+     "from": 25,
+     "count": 24,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    }
+   ],
+   "note": "Les QSFP28 au milieu ; leurs interfaces sont Ethernet49/1… (éclatement /2-/4)."
+  },
+  {
+   "id": "arista-dcs-7050cx3-32s",
+   "vendor": "Arista",
+   "model": "7050CX3-32S",
+   "part": "DCS-7050CX3-32S",
+   "match": [
+    "7050CX3-32S"
+   ],
+   "source": "https://www.arista.com/assets/data/pdf/Datasheets/7050X3-Datasheet.pdf",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Arista/DCS-7050CX3-32S.yaml",
+   "verified": {
+    "ports": true,
+    "layout": true
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "SFP+",
+     "name": "Ethernet{n}",
+     "from": 33,
+     "count": 2,
+     "rows": 1,
+     "order": "col",
+     "group": 2
+    },
+    {
+     "type": "QSFP28",
+     "name": "Ethernet{n}",
+     "from": 1,
+     "count": 32,
+     "rows": 2,
+     "order": "col",
+     "group": 4
+    }
+   ]
+  },
+  {
+   "id": "juniper-ex4300-48t",
+   "vendor": "Juniper",
+   "model": "EX4300-48T",
+   "part": "EX4300-48T",
+   "match": [
+    "EX4300-48T"
+   ],
+   "source": "https://www.juniper.net/content/dam/www/assets/datasheets/us/en/switches/ex4300-line-of-ethernet-switches-datasheet.pdf",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Juniper/EX4300-48T.yaml",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "ge-{m0}/0/{n}",
+     "from": 0,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "Module",
+     "name": "*{m0}/2/{n}",
+     "from": 0,
+     "count": 4,
+     "rows": 1,
+     "order": "col",
+     "group": 4,
+     "uplink": true,
+     "optional": true
+    }
+   ],
+   "note": "Les 4 QSFP+ (et-0/1/x) sont à l'arrière ; module d'extension avant en PIC 2. Rangées non vues."
+  },
+  {
+   "id": "juniper-ex2300-48t",
+   "vendor": "Juniper",
+   "model": "EX2300-48T",
+   "part": "EX2300-48T",
+   "match": [
+    "EX2300-48T"
+   ],
+   "source": "https://www.juniper.net/content/dam/www/assets/datasheets/us/en/switches/ex2300-ethernet-switch-datasheet.pdf",
+   "portsSource": "https://github.com/netbox-community/devicetype-library/blob/master/device-types/Juniper/EX2300-48T.yaml",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "ge-{m0}/0/{n}",
+     "from": 0,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "SFP+",
+     "name": "*{m0}/1/{n}",
+     "from": 0,
+     "count": 4,
+     "rows": 1,
+     "order": "col",
+     "group": 4,
+     "uplink": true
+    }
+   ],
+   "note": "ge-0/1/x et xe-0/1/x : les mêmes 4 cages à 1G ou 10G. Rangées non vues."
+  },
+  {
+   "id": "netgear-m4250-40g8xf-poe-plus",
+   "vendor": "Netgear",
+   "model": "M4250-40G8XF-PoE+",
+   "part": "GSM4248PX",
+   "match": [
+    "GSM4248PX",
+    "M4250-40G8XF-POE+"
+   ],
+   "source": "https://www.netgear.com/business/wired/switches/fully-managed/gsm4248px/",
+   "portsSource": "https://netboxlabs.com/ndx/netgear/netgear-m4250-40g8xf-poe-plus/",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "{m0}/{n}",
+     "from": 1,
+     "count": 40,
+     "rows": 2,
+     "order": "col",
+     "group": 40
+    },
+    {
+     "type": "SFP+",
+     "name": "{m0}/{n}",
+     "from": 41,
+     "count": 8,
+     "rows": 2,
+     "order": "col",
+     "group": 8,
+     "uplink": true
+    }
+   ],
+   "note": "Rangées et groupes non vus (pas d'image de façade consultée)."
+  },
+  {
+   "id": "netgear-m4250-40g8xf-poe-plus-plus",
+   "vendor": "Netgear",
+   "model": "M4250-40G8XF-PoE++",
+   "part": "GSM4248UX",
+   "match": [
+    "GSM4248UX",
+    "M4250-40G8XF-POE++"
+   ],
+   "source": "https://www.netgear.com/business/wired/switches/fully-managed/gsm4248ux/",
+   "portsSource": "https://netboxlabs.com/ndx/netgear/netgear-m4250-40g8xf-poe-plus-plus/",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "{m0}/{n}",
+     "from": 1,
+     "count": 40,
+     "rows": 2,
+     "order": "col",
+     "group": 40
+    },
+    {
+     "type": "SFP+",
+     "name": "{m0}/{n}",
+     "from": 41,
+     "count": 8,
+     "rows": 2,
+     "order": "col",
+     "group": 8,
+     "uplink": true
+    }
+   ],
+   "note": "Boîtier 2U ; rangées et groupes non vus."
+  },
+  {
+   "id": "netgear-m4250-10g2xf-poe-plus",
+   "vendor": "Netgear",
+   "model": "M4250-10G2XF-PoE+",
+   "part": "GSM4212PX",
+   "match": [
+    "GSM4212PX",
+    "M4250-10G2XF-POE+"
+   ],
+   "source": "https://www.netgear.com/business/wired/switches/fully-managed/gsm4212px/",
+   "portsSource": "https://netboxlabs.com/ndx/netgear/netgear-m4250-10g2xf-poe-plus/",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "{m0}/{n}",
+     "from": 1,
+     "count": 10,
+     "rows": 1,
+     "order": "col",
+     "group": 10
+    },
+    {
+     "type": "SFP+",
+     "name": "{m0}/{n}",
+     "from": 11,
+     "count": 2,
+     "rows": 1,
+     "order": "col",
+     "group": 2,
+     "uplink": true
+    }
+   ],
+   "note": "Une rangée supposée ; non vue."
+  },
+  {
+   "id": "netgear-m4350-24x4v",
+   "vendor": "Netgear",
+   "model": "M4350-24X4V",
+   "part": "XSM4328CV",
+   "match": [
+    "XSM4328CV",
+    "M4350-24X4V"
+   ],
+   "source": "https://www.netgear.com/business/wired/switches/fully-managed/xsm4328cv/",
+   "portsSource": "https://netboxlabs.com/ndx/netgear/netgear-m4350-24x4v/",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "{m0}/{n}",
+     "from": 1,
+     "count": 24,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "SFP28",
+     "name": "{m0}/{n}",
+     "from": 25,
+     "count": 4,
+     "rows": 2,
+     "order": "col",
+     "group": 4,
+     "uplink": true
+    }
+   ],
+   "note": "Rangées et groupes non vus."
+  },
+  {
+   "id": "netgear-m4350-48g4xf",
+   "vendor": "Netgear",
+   "model": "M4350-48G4XF",
+   "part": "GSM4352",
+   "match": [
+    "GSM4352",
+    "M4350-48G4XF"
+   ],
+   "source": "https://www.netgear.com/business/wired/switches/fully-managed/gsm4352/",
+   "portsSource": "https://netboxlabs.com/ndx/netgear/netgear-m4350-48g4xf/",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "{m0}/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "SFP+",
+     "name": "{m0}/{n}",
+     "from": 49,
+     "count": 4,
+     "rows": 2,
+     "order": "col",
+     "group": 4,
+     "uplink": true
+    }
+   ],
+   "note": "Rangées et groupes non vus."
+  },
+  {
+   "id": "netgear-m4300-52g",
+   "vendor": "Netgear",
+   "model": "M4300-52G",
+   "part": "GSM4352S",
+   "match": [
+    "GSM4352S",
+    "M4300-52G"
+   ],
+   "source": "https://www.netgear.com/business/wired/switches/fully-managed/m4300-52g/",
+   "portsSource": "https://netboxlabs.com/ndx/netgear/netgear-m4300-52g/",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "{m}/0/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "RJ45",
+     "name": "{m}/0/{n}",
+     "from": 49,
+     "count": 2,
+     "rows": 2,
+     "order": "col",
+     "group": 2,
+     "uplink": true
+    },
+    {
+     "type": "SFP+",
+     "name": "{m}/0/{n}",
+     "from": 51,
+     "count": 2,
+     "rows": 2,
+     "order": "col",
+     "group": 2,
+     "uplink": true
+    }
+   ],
+   "note": "Rangées et groupes non vus."
+  },
+  {
+   "id": "aruba-cx-6300m-jl659a",
+   "vendor": "Aruba",
+   "model": "CX 6300M 48SR5 CL6 PoE 4SFP56",
+   "part": "JL659A",
+   "match": [
+    "JL659A",
+    "6300M 48SR5"
+   ],
+   "source": "https://buy.hpe.com/us/en/networking/switches/fixed-port-l3-managed-ethernet-switches/hpe-aruba-networking-cx-6300m-48-port-hpe-smart-rate-1-2-5-5gbe-class-6-poe-4-port-sfp56-switch/p/jl659a",
+   "portsSource": "https://buy.hpe.com/us/en/networking/switches/fixed-port-l3-managed-ethernet-switches/hpe-aruba-networking-cx-6300m-48-port-hpe-smart-rate-1-2-5-5gbe-class-6-poe-4-port-sfp56-switch/p/jl659a",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "RJ45",
+     "name": "{m}/1/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "SFP56",
+     "name": "{m}/1/{n}",
+     "from": 49,
+     "count": 4,
+     "rows": 2,
+     "order": "col",
+     "group": 4,
+     "uplink": true
+    }
+   ],
+   "note": "Noms AOS-CX membre/1/port ; rangées et groupes non vus."
+  },
+  {
+   "id": "aruba-cx-8325-48y8c",
+   "vendor": "Aruba",
+   "model": "CX 8325-48Y8C",
+   "part": "JL624A",
+   "match": [
+    "JL624A",
+    "JL625A",
+    "8325-48Y8C"
+   ],
+   "source": "https://www.hpe.com/psnow/doc/PSN1013331126CAEN",
+   "portsSource": "https://www.hpe.com/psnow/doc/PSN1013331126CAEN",
+   "verified": {
+    "ports": true,
+    "layout": false
+   },
+   "driver": false,
+   "blocks": [
+    {
+     "type": "SFP28",
+     "name": "{m}/1/{n}",
+     "from": 1,
+     "count": 48,
+     "rows": 2,
+     "order": "col",
+     "group": 12
+    },
+    {
+     "type": "QSFP28",
+     "name": "{m}/1/{n}",
+     "from": 49,
+     "count": 8,
+     "rows": 2,
+     "order": "col",
+     "group": 8,
+     "uplink": true
+    }
+   ],
+   "note": "Noms AOS-CX membre/1/port ; rangées et groupes non vus."
+  }
+ ]
+}
