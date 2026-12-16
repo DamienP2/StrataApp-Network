@@ -1,8 +1,10 @@
 // Maquette : Strata Network (0.5.2) avec ses vrais composants et son vrai CSS, sans serveur. Les
 // réponses de l'API viennent de la démo (`STRATA_NETWORK_DEMO=1`, reseau-data.json) ; le plan
 // multicast se modifie ici comme sur le serveur (adresse ou port saisi en place, doublon refusé,
-// retour à la convention). Construite par docs/maquettes/build-reseau.mjs en un seul fichier :
-// docs/maquettes/reseau.html.
+// retour à la convention). Deux switchs d'autres marques (Netgear M4250, Aruba CX 6300M), que la
+// démo ne simule pas, montrent leur façade du catalogue (reseau-faces.json). Données reprises par
+// docs/maquettes/capture-reseau.mjs ; construite par docs/maquettes/build-reseau.mjs en un seul
+// fichier : docs/maquettes/reseau.html.
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@strata/ui/styles.css';
@@ -10,8 +12,9 @@ import '../src/network.css';
 import { ContextMenuHost, DialogHost, Toasts, addTranslations, installEscape, installTooltips } from '@strata/ui';
 import { fr } from '../src/fr';
 import { App } from '../src/App';
-import type { Convention, Emitter, Ess, Flow, Mcast } from '../src/types';
+import type { Convention, Emitter, Ess, Faceplate, Flow, Mcast, SwitchFull, SwitchSum } from '../src/types';
 import captured from './reseau-data.json';
+import faces from './reseau-faces.json';
 
 type Json = Record<string, unknown>;
 
@@ -26,6 +29,42 @@ const fresh = (v: unknown): unknown => {
 const db = fresh(captured) as Record<string, unknown>;
 const mc = db['/api/multicast'] as Mcast;
 const conv: Convention = mc.convention;
+
+/** Un switch d'une autre marque : celui de la démo (Leaf A1), ses ports renommés, sa façade. */
+function other(id: string, name: string, model: string, host: string, rename: (p: string) => string | null, speed: (p: string) => number, face: Faceplate): [SwitchSum, SwitchFull] {
+  const leaf = db['/api/switches/leaf-a1'] as SwitchFull;
+  const ren = (l: string[]) => l.map(rename).filter((x): x is string => !!x);
+  const ports = leaf.ports.flatMap((p) => {
+    const n = rename(p.name);
+    return n ? [{ ...p, name: n, speed: Math.min(p.speed, speed(p.name)) }] : [];
+  });
+  const vlans = (leaf.vlans ?? []).map((v) => ({ ...v, untagged: ren(v.untagged), tagged: ren(v.tagged) }));
+  for (const p of leaf.ports) {
+    const d = db[`/api/switches/leaf-a1/port?name=${p.name}`];
+    const n = rename(p.name);
+    if (d && n) db[`/api/switches/${id}/port?name=${n}`] = d;
+  }
+  const full: SwitchFull = { ...leaf, id, name, model, host, os: '', hostname: name, role: 'access', ports, vlans, faceplate: face, mcast: [], log: [], ptpPorts: [], active: ports.filter((p) => p.up).length, total: ports.length };
+  const { ports: _p, mcast: _m, log: _l, ptpPorts: _t, vlans: _v, faceplate: _f, ...sum } = full;
+  return [sum as SwitchSum, full];
+}
+// Une démo qui vient de démarrer n'a que quelques mesures par port : on prolonge la courbe.
+for (const [k, v] of Object.entries(db)) {
+  const h = (v as { history?: [number, number, number][] } | null)?.history;
+  if (!k.includes('/port?') || !h?.length || h.length >= 30) continue;
+  const [t, i, o] = h[h.length - 1];
+  const w = (x: number, k: number) => Math.max(0, Math.round(x * (1 + 0.06 * Math.sin(k / 3) + 0.03 * Math.sin(k * 1.7))));
+  (v as { history: [number, number, number][] }).history = Array.from({ length: 60 }, (_, k) => [t - (59 - k) * 10000, w(i, k), w(o, k + 5)]);
+}
+
+const eth = (p: string) => Number(/^Eth1\/(\d+)$/.exec(p)?.[1] ?? 0);
+const others = [
+  other('netgear-av', 'AV Plateau', 'M4250-40G8XF-PoE+', '10.0.0.7', (p) => (eth(p) && eth(p) <= 48 ? `0/${eth(p)}` : null), (p) => (eth(p) <= 40 ? 1e9 : 1e10), faces.netgear as unknown as Faceplate),
+  other('aruba-cx', 'Accès Régie', 'CX 6300M (JL659A)', '10.0.0.8', (p) => (eth(p) && eth(p) <= 52 ? `1/1/${eth(p)}` : null), (p) => (eth(p) <= 48 ? 1e9 : 5e10), faces.aruba as unknown as Faceplate),
+];
+const list = db['/api/switches'] as { switches: SwitchSum[] };
+list.switches = [...list.switches, ...others.map((o) => o[0])];
+for (const [s, f] of others) db[`/api/switches/${s.id}`] = f;
 
 class Refused extends Error {
   constructor(public status: number, message: string) {
@@ -155,7 +194,7 @@ function route(method: string, url: URL, body: Json): unknown {
       const count = Number(q.get('count')) || 1;
       return { count, flows: newFlows(e, Math.min(count, 8), Number(q.get('video')), Number(q.get('audio')), ''), error: null, clash: [], reserve: null };
     }
-    const key = p + url.search;
+    const key = p + decodeURIComponent(url.search);
     if (key in db) return db[key];
     if (p.endsWith('/port')) return { history: [], groups: [] };
     throw new Refused(404, 'not found');

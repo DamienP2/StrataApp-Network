@@ -484,6 +484,18 @@ mod tests {
         assert_eq!(f.units[0].blocks[1].slots[3].port.as_deref(), Some("1/1/52"));
     }
 
+    /// Les façades de la maquette (docs/maquettes/capture-reseau.mjs) : une Netgear M4250 et une
+    /// Aruba CX 6300M, des marques que la démo ne simule pas. `MAQUETTE_FACES` : le fichier écrit.
+    #[test]
+    #[ignore]
+    fn mockup_faceplates() {
+        let Ok(out) = std::env::var("MAQUETTE_FACES") else { return };
+        let ng: Vec<(String, u64)> = (1..=48).map(|n| (format!("0/{n}"), if n > 40 { 10_000_000_000 } else { 1_000_000_000 })).collect();
+        let ar: Vec<(String, u64)> = (1..=52).map(|n| (format!("1/1/{n}"), if n > 48 { 50_000_000_000 } else { 1_000_000_000 })).collect();
+        let v = serde_json::json!({ "netgear": of(&["GSM4248PX"], &ng), "aruba": of(&["JL659A"], &ar) });
+        std::fs::write(out, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    }
+
     #[test]
     fn unknown_models_get_a_built_faceplate() {
         let mut p = eth(1, 24, 10_000_000_000);

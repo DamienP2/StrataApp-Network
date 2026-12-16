@@ -1,0 +1,580 @@
+{
+  "netgear": {
+    "model": "M4250-40G8XF-PoE+",
+    "id": "netgear-m4250-40g8xf-poe-plus",
+    "vendor": "Netgear",
+    "part": "GSM4248PX",
+    "source": "https://www.netgear.com/business/wired/switches/fully-managed/gsm4248px/",
+    "portsSource": "https://netboxlabs.com/ndx/netgear/netgear-m4250-40g8xf-poe-plus/",
+    "driver": false,
+    "verified": {
+      "ports": true,
+      "layout": false
+    },
+    "note": "Rangées et groupes non vus (pas d'image de façade consultée).",
+    "units": [
+      {
+        "name": "1",
+        "blocks": [
+          {
+            "kind": "RJ45",
+            "rows": 2,
+            "order": "col",
+            "group": 40,
+            "uplink": false,
+            "slots": [
+              {
+                "label": "1",
+                "port": "0/1",
+                "subs": []
+              },
+              {
+                "label": "2",
+                "port": "0/2",
+                "subs": []
+              },
+              {
+                "label": "3",
+                "port": "0/3",
+                "subs": []
+              },
+              {
+                "label": "4",
+                "port": "0/4",
+                "subs": []
+              },
+              {
+                "label": "5",
+                "port": "0/5",
+                "subs": []
+              },
+              {
+                "label": "6",
+                "port": "0/6",
+                "subs": []
+              },
+              {
+                "label": "7",
+                "port": "0/7",
+                "subs": []
+              },
+              {
+                "label": "8",
+                "port": "0/8",
+                "subs": []
+              },
+              {
+                "label": "9",
+                "port": "0/9",
+                "subs": []
+              },
+              {
+                "label": "10",
+                "port": "0/10",
+                "subs": []
+              },
+              {
+                "label": "11",
+                "port": "0/11",
+                "subs": []
+              },
+              {
+                "label": "12",
+                "port": "0/12",
+                "subs": []
+              },
+              {
+                "label": "13",
+                "port": "0/13",
+                "subs": []
+              },
+              {
+                "label": "14",
+                "port": "0/14",
+                "subs": []
+              },
+              {
+                "label": "15",
+                "port": "0/15",
+                "subs": []
+              },
+              {
+                "label": "16",
+                "port": "0/16",
+                "subs": []
+              },
+              {
+                "label": "17",
+                "port": "0/17",
+                "subs": []
+              },
+              {
+                "label": "18",
+                "port": "0/18",
+                "subs": []
+              },
+              {
+                "label": "19",
+                "port": "0/19",
+                "subs": []
+              },
+              {
+                "label": "20",
+                "port": "0/20",
+                "subs": []
+              },
+              {
+                "label": "21",
+                "port": "0/21",
+                "subs": []
+              },
+              {
+                "label": "22",
+                "port": "0/22",
+                "subs": []
+              },
+              {
+                "label": "23",
+                "port": "0/23",
+                "subs": []
+              },
+              {
+                "label": "24",
+                "port": "0/24",
+                "subs": []
+              },
+              {
+                "label": "25",
+                "port": "0/25",
+                "subs": []
+              },
+              {
+                "label": "26",
+                "port": "0/26",
+                "subs": []
+              },
+              {
+                "label": "27",
+                "port": "0/27",
+                "subs": []
+              },
+              {
+                "label": "28",
+                "port": "0/28",
+                "subs": []
+              },
+              {
+                "label": "29",
+                "port": "0/29",
+                "subs": []
+              },
+              {
+                "label": "30",
+                "port": "0/30",
+                "subs": []
+              },
+              {
+                "label": "31",
+                "port": "0/31",
+                "subs": []
+              },
+              {
+                "label": "32",
+                "port": "0/32",
+                "subs": []
+              },
+              {
+                "label": "33",
+                "port": "0/33",
+                "subs": []
+              },
+              {
+                "label": "34",
+                "port": "0/34",
+                "subs": []
+              },
+              {
+                "label": "35",
+                "port": "0/35",
+                "subs": []
+              },
+              {
+                "label": "36",
+                "port": "0/36",
+                "subs": []
+              },
+              {
+                "label": "37",
+                "port": "0/37",
+                "subs": []
+              },
+              {
+                "label": "38",
+                "port": "0/38",
+                "subs": []
+              },
+              {
+                "label": "39",
+                "port": "0/39",
+                "subs": []
+              },
+              {
+                "label": "40",
+                "port": "0/40",
+                "subs": []
+              }
+            ]
+          },
+          {
+            "kind": "SFP+",
+            "rows": 2,
+            "order": "col",
+            "group": 8,
+            "uplink": true,
+            "slots": [
+              {
+                "label": "41",
+                "port": "0/41",
+                "subs": []
+              },
+              {
+                "label": "42",
+                "port": "0/42",
+                "subs": []
+              },
+              {
+                "label": "43",
+                "port": "0/43",
+                "subs": []
+              },
+              {
+                "label": "44",
+                "port": "0/44",
+                "subs": []
+              },
+              {
+                "label": "45",
+                "port": "0/45",
+                "subs": []
+              },
+              {
+                "label": "46",
+                "port": "0/46",
+                "subs": []
+              },
+              {
+                "label": "47",
+                "port": "0/47",
+                "subs": []
+              },
+              {
+                "label": "48",
+                "port": "0/48",
+                "subs": []
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "aruba": {
+    "model": "CX 6300M 48SR5 CL6 PoE 4SFP56",
+    "id": "aruba-cx-6300m-jl659a",
+    "vendor": "Aruba",
+    "part": "JL659A",
+    "source": "https://buy.hpe.com/us/en/networking/switches/fixed-port-l3-managed-ethernet-switches/hpe-aruba-networking-cx-6300m-48-port-hpe-smart-rate-1-2-5-5gbe-class-6-poe-4-port-sfp56-switch/p/jl659a",
+    "portsSource": "https://buy.hpe.com/us/en/networking/switches/fixed-port-l3-managed-ethernet-switches/hpe-aruba-networking-cx-6300m-48-port-hpe-smart-rate-1-2-5-5gbe-class-6-poe-4-port-sfp56-switch/p/jl659a",
+    "driver": false,
+    "verified": {
+      "ports": true,
+      "layout": false
+    },
+    "note": "Noms AOS-CX membre/1/port ; rangées et groupes non vus.",
+    "units": [
+      {
+        "name": "1",
+        "blocks": [
+          {
+            "kind": "RJ45",
+            "rows": 2,
+            "order": "col",
+            "group": 12,
+            "uplink": false,
+            "slots": [
+              {
+                "label": "1",
+                "port": "1/1/1",
+                "subs": []
+              },
+              {
+                "label": "2",
+                "port": "1/1/2",
+                "subs": []
+              },
+              {
+                "label": "3",
+                "port": "1/1/3",
+                "subs": []
+              },
+              {
+                "label": "4",
+                "port": "1/1/4",
+                "subs": []
+              },
+              {
+                "label": "5",
+                "port": "1/1/5",
+                "subs": []
+              },
+              {
+                "label": "6",
+                "port": "1/1/6",
+                "subs": []
+              },
+              {
+                "label": "7",
+                "port": "1/1/7",
+                "subs": []
+              },
+              {
+                "label": "8",
+                "port": "1/1/8",
+                "subs": []
+              },
+              {
+                "label": "9",
+                "port": "1/1/9",
+                "subs": []
+              },
+              {
+                "label": "10",
+                "port": "1/1/10",
+                "subs": []
+              },
+              {
+                "label": "11",
+                "port": "1/1/11",
+                "subs": []
+              },
+              {
+                "label": "12",
+                "port": "1/1/12",
+                "subs": []
+              },
+              {
+                "label": "13",
+                "port": "1/1/13",
+                "subs": []
+              },
+              {
+                "label": "14",
+                "port": "1/1/14",
+                "subs": []
+              },
+              {
+                "label": "15",
+                "port": "1/1/15",
+                "subs": []
+              },
+              {
+                "label": "16",
+                "port": "1/1/16",
+                "subs": []
+              },
+              {
+                "label": "17",
+                "port": "1/1/17",
+                "subs": []
+              },
+              {
+                "label": "18",
+                "port": "1/1/18",
+                "subs": []
+              },
+              {
+                "label": "19",
+                "port": "1/1/19",
+                "subs": []
+              },
+              {
+                "label": "20",
+                "port": "1/1/20",
+                "subs": []
+              },
+              {
+                "label": "21",
+                "port": "1/1/21",
+                "subs": []
+              },
+              {
+                "label": "22",
+                "port": "1/1/22",
+                "subs": []
+              },
+              {
+                "label": "23",
+                "port": "1/1/23",
+                "subs": []
+              },
+              {
+                "label": "24",
+                "port": "1/1/24",
+                "subs": []
+              },
+              {
+                "label": "25",
+                "port": "1/1/25",
+                "subs": []
+              },
+              {
+                "label": "26",
+                "port": "1/1/26",
+                "subs": []
+              },
+              {
+                "label": "27",
+                "port": "1/1/27",
+                "subs": []
+              },
+              {
+                "label": "28",
+                "port": "1/1/28",
+                "subs": []
+              },
+              {
+                "label": "29",
+                "port": "1/1/29",
+                "subs": []
+              },
+              {
+                "label": "30",
+                "port": "1/1/30",
+                "subs": []
+              },
+              {
+                "label": "31",
+                "port": "1/1/31",
+                "subs": []
+              },
+              {
+                "label": "32",
+                "port": "1/1/32",
+                "subs": []
+              },
+              {
+                "label": "33",
+                "port": "1/1/33",
+                "subs": []
+              },
+              {
+                "label": "34",
+                "port": "1/1/34",
+                "subs": []
+              },
+              {
+                "label": "35",
+                "port": "1/1/35",
+                "subs": []
+              },
+              {
+                "label": "36",
+                "port": "1/1/36",
+                "subs": []
+              },
+              {
+                "label": "37",
+                "port": "1/1/37",
+                "subs": []
+              },
+              {
+                "label": "38",
+                "port": "1/1/38",
+                "subs": []
+              },
+              {
+                "label": "39",
+                "port": "1/1/39",
+                "subs": []
+              },
+              {
+                "label": "40",
+                "port": "1/1/40",
+                "subs": []
+              },
+              {
+                "label": "41",
+                "port": "1/1/41",
+                "subs": []
+              },
+              {
+                "label": "42",
+                "port": "1/1/42",
+                "subs": []
+              },
+              {
+                "label": "43",
+                "port": "1/1/43",
+                "subs": []
+              },
+              {
+                "label": "44",
+                "port": "1/1/44",
+                "subs": []
+              },
+              {
+                "label": "45",
+                "port": "1/1/45",
+                "subs": []
+              },
+              {
+                "label": "46",
+                "port": "1/1/46",
+                "subs": []
+              },
+              {
+                "label": "47",
+                "port": "1/1/47",
+                "subs": []
+              },
+              {
+                "label": "48",
+                "port": "1/1/48",
+                "subs": []
+              }
+            ]
+          },
+          {
+            "kind": "SFP56",
+            "rows": 2,
+            "order": "col",
+            "group": 4,
+            "uplink": true,
+            "slots": [
+              {
+                "label": "49",
+                "port": "1/1/49",
+                "subs": []
+              },
+              {
+                "label": "50",
+                "port": "1/1/50",
+                "subs": []
+              },
+              {
+                "label": "51",
+                "port": "1/1/51",
+                "subs": []
+              },
+              {
+                "label": "52",
+                "port": "1/1/52",
+                "subs": []
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
