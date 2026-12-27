@@ -1984,6 +1984,7 @@ dependencies = [
  "serde_json",
  "socket2",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "ureq",

@@ -1,6 +1,5 @@
-//! L'API de l'interface : les équipements et le scan (`network.manage` pour changer), les switchs
-//! (`network.switches` pour les fiches, les identifiants et couper un port), la topologie et le
-//! plan multicast (`network.manage` pour le changer). Tout demande `network.access`.
+//! L'API de l'interface : les équipements, le scan et les plages, les switchs, la topologie et le
+//! plan multicast. Tout demande `network.access` ; chaque geste, son droit (`strata-app.toml`).
 use axum::{
     extract::{Path, Query, State},
     http::{header, StatusCode},
@@ -87,22 +86,20 @@ fn see(s: &App, me: &User) -> ApiResult<()> {
     }
 }
 
-fn manage(s: &App, me: &User) -> ApiResult<()> {
+/// Le droit d'un geste, en plus de l'accès.
+fn need(s: &App, me: &User, right: &str) -> ApiResult<()> {
     see(s, me)?;
-    if me.can("network.manage") {
-        Ok(())
-    } else {
-        Err(err(StatusCode::FORBIDDEN, "you cannot change the devices"))
+    if me.can(right) {
+        return Ok(());
     }
-}
-
-fn switches_right(s: &App, me: &User) -> ApiResult<()> {
-    see(s, me)?;
-    if me.can("network.switches") {
-        Ok(())
-    } else {
-        Err(err(StatusCode::FORBIDDEN, "you cannot change the switches"))
-    }
+    Err(err(
+        StatusCode::FORBIDDEN,
+        match right {
+            "network.switches" | "network.switches.view" | "network.ports" => "you cannot change the switches",
+            "network.export" => "you are not allowed to do this",
+            _ => "you cannot change the devices",
+        },
+    ))
 }
 
 fn io(e: std::io::Error) -> (StatusCode, String) {
@@ -310,7 +307,7 @@ async fn put_range(
     me: User,
     Json(b): Json<RangeIn>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.ranges")?;
     let key = {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
@@ -331,7 +328,7 @@ async fn remove_range(
     me: User,
     Json(b): Json<RangeKey>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.ranges")?;
     {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
@@ -350,7 +347,7 @@ async fn remove_range(
 }
 
 async fn scan(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.scan")?;
     let s2 = s.clone();
     tokio::spawn(blocking(move || s2.scan_now()));
     Ok(Json(json!({ "ok": true })))
@@ -393,6 +390,15 @@ struct AddrIn {
     mode: Mode,
     /// L'IP fixe par une réservation DHCP.
     reserve: bool,
+}
+
+/// L'ID d'émetteur d'un équipement (0 : pas un émetteur).
+fn emitter_id(d: &Device) -> u32 {
+    if d.st2110 {
+        d.id2110
+    } else {
+        0
+    }
 }
 
 /// L'émetteur du Core (ses flux envoyés), quand le Core répond.
@@ -492,7 +498,7 @@ async fn create_device(
     me: User,
     Json(b): Json<DeviceIn>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.manage")?;
     let id = {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
@@ -504,6 +510,10 @@ async fn create_device(
         };
         let core = s.core_emitter(&inv);
         apply(&mut d, b, &inv, core.as_ref()).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        // Un ID en fait un émetteur du plan.
+        if emitter_id(&d) > 0 {
+            need(&s, &me, "network.multicast")?;
+        }
         if let Some(m) = Some(d.mac().to_string()).filter(|m| !m.is_empty()) {
             if inv
                 .devices
@@ -529,7 +539,7 @@ async fn update_device(
     Path(id): Path<String>,
     Json(b): Json<DeviceIn>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.manage")?;
     {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
@@ -541,6 +551,10 @@ async fn update_device(
         let mut d = inv.devices[i].clone();
         let core = s.core_emitter(&inv);
         apply(&mut d, b, &inv, core.as_ref()).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        // Un autre ID change son émetteur, et ses adresses dans le plan.
+        if emitter_id(&d) != emitter_id(&inv.devices[i]) {
+            need(&s, &me, "network.multicast")?;
+        }
         inv.devices[i] = d;
     }
     s.save_inv();
@@ -557,7 +571,7 @@ struct RemoveIn {
 
 /// Retire des équipements ; refusé (409) si l'un a des flux et `flows` n'est pas demandé.
 fn remove_ids(s: &App, me: &User, b: RemoveIn) -> ApiResult<Json<Value>> {
-    manage(s, me)?;
+    need(s, me, "network.delete")?;
     let n = {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
@@ -612,7 +626,7 @@ async fn dhcp(
     me: User,
     Path(format): Path<String>,
 ) -> ApiResult<Response> {
-    see(&s, &me)?;
+    need(&s, &me, "network.export")?;
     let r = s.inv.read().unwrap().reservations();
     let (body, file) = match format.as_str() {
         "dnsmasq" => (inventory::dnsmasq(&r), "strata-network-dnsmasq.conf"),
@@ -808,7 +822,7 @@ fn is_2110(s: &App, def: &crate::switches::SwitchDef) -> bool {
 }
 
 /// Le résumé ST 2110 d'un switch et ses vérifications ; la configuration lue à la demande (avec
-/// le droit sur les switchs), sinon d'après l'état seul.
+/// le droit de la voir), sinon d'après l'état seul.
 async fn switch_2110(
     State(s): State<Arc<App>>,
     me: User,
@@ -821,7 +835,7 @@ async fn switch_2110(
         .find(|d| d.id == id)
         .cloned()
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such switch"))?;
-    let cfg = if me.can("network.switches") {
+    let cfg = if me.can("network.switches.view") {
         s.sw.config(&id).await.ok().map(|t| crate::st2110::conf(&t))
     } else {
         None
@@ -933,7 +947,7 @@ async fn create_switch(
     me: User,
     Json(b): Json<SwitchIn>,
 ) -> ApiResult<Json<Value>> {
-    switches_right(&s, &me)?;
+    need(&s, &me, "network.switches")?;
     let def = b
         .def(inventory::new_id())
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
@@ -949,7 +963,7 @@ async fn update_switch(
     Path(id): Path<String>,
     Json(b): Json<SwitchIn>,
 ) -> ApiResult<Json<Value>> {
-    switches_right(&s, &me)?;
+    need(&s, &me, "network.switches")?;
     if !s.sw.defs.read().unwrap().iter().any(|d| d.id == id) {
         return Err(err(StatusCode::NOT_FOUND, "no such switch"));
     }
@@ -963,7 +977,7 @@ async fn delete_switch(
     me: User,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    switches_right(&s, &me)?;
+    need(&s, &me, "network.switches")?;
     if !s.sw.remove(&id).map_err(io)? {
         return Err(err(StatusCode::NOT_FOUND, "no such switch"));
     }
@@ -975,7 +989,7 @@ async fn test_switch(
     me: User,
     Json(b): Json<SwitchIn>,
 ) -> ApiResult<Json<Value>> {
-    switches_right(&s, &me)?;
+    need(&s, &me, "network.switches")?;
     let def = b
         .def(b.id.clone())
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
@@ -996,7 +1010,7 @@ async fn switch_config(
     me: User,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    switches_right(&s, &me)?;
+    need(&s, &me, "network.switches.view")?;
     let text = s.sw.config(&id).await.map_err(|e| {
         let code = if e == "no such switch" {
             StatusCode::NOT_FOUND
@@ -1059,7 +1073,7 @@ async fn set_port(
     Path(id): Path<String>,
     Json(b): Json<PortSet>,
 ) -> ApiResult<Json<Value>> {
-    switches_right(&s, &me)?;
+    need(&s, &me, "network.ports")?;
     s.sw.set_port(&id, &b.name, b.on)
         .await
         .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
@@ -1117,9 +1131,9 @@ fn seen_groups(s: &App) -> Vec<SeenGroup> {
     v
 }
 
-/// La convention tenue par Network (réglages, administrateurs) et les émetteurs du plan (l'aperçu).
+/// La convention tenue par Network (réglages) et les émetteurs du plan (l'aperçu).
 async fn get_convention(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
-    admin(&me)?;
+    need(&s, &me, "network.convention")?;
     let inv = s.inv.read().unwrap();
     let core = s.core_emitter(&inv);
     let em = plan::emitters(&inv, core.as_ref());
@@ -1140,14 +1154,6 @@ async fn get_convention(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<V
     })))
 }
 
-fn admin(me: &User) -> ApiResult<()> {
-    if me.admin {
-        Ok(())
-    } else {
-        Err(err(StatusCode::FORBIDDEN, "administrators only"))
-    }
-}
-
 #[derive(Deserialize)]
 struct ConvIn {
     convention: multicast::Conv,
@@ -1162,7 +1168,7 @@ async fn set_convention(
     me: User,
     Json(b): Json<ConvIn>,
 ) -> ApiResult<Json<Value>> {
-    admin(&me)?;
+    need(&s, &me, "network.convention")?;
     let c = b.convention;
     if let Some(e) = c.issues().first() {
         return Err(err(StatusCode::BAD_REQUEST, *e));
@@ -1259,7 +1265,6 @@ async fn mcast(State(s): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
         "convention": c,
         "pattern": c.pattern(),
         "fromCore": cc.is_some(),
-        "admin": me.admin,
         "problems": multicast::validate(&c, &em),
         "deviations": gaps,
         "total": em.iter().map(|e| e.flows.len()).sum::<usize>(),
@@ -1564,7 +1569,7 @@ async fn add_flows(
     me: User,
     Json(b): Json<FlowsIn>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.multicast")?;
     let c = s.convention();
     let n = {
         let _w = s.write.lock().unwrap();
@@ -1760,7 +1765,7 @@ async fn put_addr(
     Path((device, n, slot)): Path<(String, u32, String)>,
     Json(b): Json<AddrEdit>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.multicast")?;
     let slot = slot_of(&slot).ok_or_else(|| err(StatusCode::NOT_FOUND, "no such essence"))?;
     let c = s.convention();
     {
@@ -1808,7 +1813,7 @@ async fn to_convention(
     Path(device): Path<String>,
     Json(b): Json<ResetIn>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.multicast")?;
     let c = s.convention();
     let k = {
         let _w = s.write.lock().unwrap();
@@ -1827,7 +1832,7 @@ async fn put_flow(
     Path((device, n)): Path<(String, u32)>,
     Json(b): Json<FlowEdit>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.multicast")?;
     let c = s.convention();
     {
         let _w = s.write.lock().unwrap();
@@ -1854,7 +1859,7 @@ async fn delete_flow(
     me: User,
     Path((device, n)): Path<(String, u32)>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.multicast")?;
     {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
@@ -1886,7 +1891,7 @@ async fn add_emitter(
     me: User,
     Json(b): Json<EmitterIn>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.multicast")?;
     let c = s.convention();
     {
         let _w = s.write.lock().unwrap();
@@ -1976,7 +1981,7 @@ async fn edit_emitter(
     Path(device): Path<String>,
     Json(b): Json<EmitterEdit>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.multicast")?;
     let c = s.convention();
     let summary = {
         let _w = s.write.lock().unwrap();
@@ -2007,7 +2012,7 @@ async fn drop_emitter(
     me: User,
     Path(device): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.multicast")?;
     let n = {
         let _w = s.write.lock().unwrap();
         let mut inv = s.inv.write().unwrap();
@@ -2090,7 +2095,7 @@ fn fix_one(d: &mut Device, part: u8, f: u32) -> Result<(), String> {
 
 /// Met dans le plan les essences proposées pour les écarts.
 async fn fix(State(s): State<Arc<App>>, me: User, Json(b): Json<FixIn>) -> ApiResult<Json<Value>> {
-    manage(&s, &me)?;
+    need(&s, &me, "network.multicast")?;
     let c = s.convention();
     {
         let _w = s.write.lock().unwrap();
@@ -2117,7 +2122,7 @@ async fn fix(State(s): State<Arc<App>>, me: User, Json(b): Json<FixIn>) -> ApiRe
 }
 
 async fn csv(State(s): State<Arc<App>>, me: User) -> ApiResult<Response> {
-    see(&s, &me)?;
+    need(&s, &me, "network.export")?;
     let s2 = s.clone();
     let shared = blocking(move || s2.shared()).await?;
     let used = plan::usage(&shared.as_ref().map(core::flows).unwrap_or_default());
@@ -2570,5 +2575,143 @@ mod tests {
             emitter_edit(&narrow, &inv, None, "mix", 100).unwrap_err().1,
             "ID 101 out of 10-100"
         );
+    }
+
+    /// Les droits de la fiche.
+    fn declared() -> Vec<String> {
+        include_str!("../strata-app.toml")
+            .split("[[rights]]")
+            .skip(1)
+            .map(|b| {
+                let id = b.lines().find_map(|l| l.strip_prefix("id = \"")).unwrap();
+                id.trim_end_matches('"').to_string()
+            })
+            .collect()
+    }
+
+    /// Une requête d'une personne qui a ces droits (None : administrateur) : statut et texte.
+    async fn ask(s: &Arc<App>, rights: Option<&[&str]>, method: &str, path: &str, body: Value) -> (u16, String) {
+        use tower::ServiceExt;
+        let mut r = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("x-strata-user-id", "u1")
+            .header("x-strata-admin", if rights.is_none() { "1" } else { "0" });
+        if let Some(l) = rights {
+            r = r.header("x-strata-rights", l.join(","));
+        }
+        let res = routes()
+            .with_state(s.clone())
+            .oneshot(r.body(axum::body::Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let code = res.status().as_u16();
+        let b = axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap();
+        (code, String::from_utf8_lossy(&b).into_owned())
+    }
+
+    fn test_app(name: &str) -> (Arc<App>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("strata-network-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        (Arc::new(crate::tests::app(&dir)), dir)
+    }
+
+    /// Chaque droit écrit dans le code est dans la fiche.
+    #[test]
+    fn rights_of_the_code_are_declared() {
+        let fiche = declared();
+        for src in [include_str!("api.rs"), include_str!("main.rs")] {
+            let code = src.split("#[cfg(test)]\nmod tests").next().unwrap();
+            for x in code.split("\"network.").skip(1) {
+                let id = format!("network.{}", x.split('"').next().unwrap());
+                assert!(fiche.contains(&id), "{id} is not in strata-app.toml");
+            }
+        }
+    }
+
+    /// Chaque geste demande son droit et lui seul (en plus de l'accès) ; tous ceux de la fiche servent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_gesture_has_its_right() {
+        let (s, dir) = test_app("rights");
+        let fiche = declared();
+        let conv = serde_json::to_value(Conv::default()).unwrap();
+        let sw = json!({ "name": "X", "host": "10.0.0.250" });
+        let flows = json!({ "device": "x", "count": 1, "video": 20, "audio": 30, "anc": true });
+        let em = "/api/multicast/emitters";
+        let gestures: Vec<(&str, &str, String, Value)> = vec![
+            ("network.manage", "POST", "/api/devices".into(), json!({ "name": "CAM 90" })),
+            ("network.manage", "PUT", "/api/devices/x".into(), json!({ "name": "CAM 90" })),
+            ("network.delete", "DELETE", "/api/devices/x".into(), Value::Null),
+            ("network.delete", "POST", "/api/devices/remove".into(), json!({ "ids": ["x"], "flows": true })),
+            ("network.scan", "POST", "/api/scan".into(), Value::Null),
+            ("network.ranges", "POST", "/api/ranges".into(), json!({ "range": "10.9.9.0/24" })),
+            ("network.ranges", "POST", "/api/ranges/remove".into(), json!({ "range": "10.9.9.0/24" })),
+            ("network.export", "GET", "/api/dhcp/dnsmasq".into(), Value::Null),
+            ("network.export", "GET", "/api/dhcp/isc".into(), Value::Null),
+            ("network.export", "GET", "/api/multicast/plan.csv".into(), Value::Null),
+            ("network.multicast", "POST", em.into(), json!({ "device": "x", "id": 90 })),
+            ("network.multicast", "PUT", format!("{em}/x"), json!({ "name": "", "id": 90 })),
+            ("network.multicast", "DELETE", format!("{em}/x"), Value::Null),
+            ("network.multicast", "PUT", format!("{em}/x/flows/1"), json!({ "name": "a" })),
+            ("network.multicast", "DELETE", format!("{em}/x/flows/1"), Value::Null),
+            ("network.multicast", "PUT", format!("{em}/x/flows/1/video"), json!({ "port": 5004 })),
+            ("network.multicast", "POST", format!("{em}/x/convention"), json!({})),
+            ("network.multicast", "POST", "/api/multicast/flows".into(), flows),
+            ("network.multicast", "POST", "/api/multicast/fix".into(), json!({ "fixes": [] })),
+            ("network.convention", "GET", "/api/convention".into(), Value::Null),
+            ("network.convention", "POST", "/api/convention".into(), json!({ "convention": conv, "dry": true })),
+            ("network.switches.view", "GET", "/api/switches/x/config".into(), Value::Null),
+            ("network.ports", "POST", "/api/switches/x/port".into(), json!({ "name": "Eth1/1", "on": false })),
+            ("network.switches", "POST", "/api/switches/test".into(), sw.clone()),
+            ("network.switches", "PUT", "/api/switches/x".into(), sw.clone()),
+            ("network.switches", "DELETE", "/api/switches/x".into(), Value::Null),
+            ("network.switches", "POST", "/api/switches".into(), sw),
+        ];
+        for (right, method, path, body) in &gestures {
+            let at = format!("{right} {method} {path}");
+            let others: Vec<&str> = fiche.iter().map(String::as_str).filter(|r| r != right).collect();
+            let (code, text) = ask(&s, Some(&others), method, path, body.clone()).await;
+            assert_eq!(code, 403, "{at} without the right: {text}");
+            let (code, _) = ask(&s, Some(&[*right]), method, path, body.clone()).await;
+            assert_eq!(code, 403, "{at} without the access");
+            // 422 : le corps du test serait faux.
+            let (code, text) = ask(&s, Some(&["network.access", *right]), method, path, body.clone()).await;
+            assert!(![403, 405, 415, 422].contains(&code), "{at} with it: {code} {text}");
+        }
+        for r in &fiche {
+            assert!(r == "network.access" || gestures.iter().any(|g| g.0 == r), "{r} is not used");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// L'ID 2110 d'un équipement est son émetteur dans le plan : le changer demande le droit du
+    /// plan ; le renvoyer tel quel, non.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_id_of_a_device_needs_the_plan() {
+        let (s, dir) = test_app("rights-id");
+        let manage: &[&str] = &["network.access", "network.manage"];
+        let both: &[&str] = &["network.access", "network.manage", "network.multicast"];
+        let body = |name: &str, st: bool, id: u32| json!({ "name": name, "kind": "cam", "st2110": st, "id2110": id });
+        // Nouveau : ST 2110 sans ID, oui ; avec un ID, non.
+        assert_eq!(ask(&s, Some(manage), "POST", "/api/devices", body("CAM 91", true, 0)).await.0, 200);
+        assert_eq!(ask(&s, Some(manage), "POST", "/api/devices", body("CAM 92", true, 201)).await.0, 403);
+        let (code, text) = ask(&s, Some(both), "POST", "/api/devices", body("CAM 92", true, 201)).await;
+        assert_eq!(code, 200, "{text}");
+        let id = serde_json::from_str::<Value>(&text).unwrap()["id"].as_str().unwrap().to_string();
+        let path = format!("/api/devices/{id}");
+        // Le même ID : un autre nom suffit au droit de modifier.
+        assert_eq!(ask(&s, Some(manage), "PUT", &path, body("CAM 93", true, 201)).await.0, 200);
+        assert_eq!(ask(&s, Some(manage), "PUT", &path, body("CAM 94", true, 202)).await.0, 403);
+        assert_eq!(ask(&s, Some(manage), "PUT", &path, body("CAM 94", false, 0)).await.0, 403);
+        {
+            let inv = s.inv.read().unwrap();
+            let d = inv.devices.iter().find(|d| d.id == id).unwrap();
+            assert_eq!((d.name.as_str(), d.id2110), ("CAM 93", 201));
+        }
+        assert_eq!(ask(&s, Some(both), "PUT", &path, body("CAM 94", true, 202)).await.0, 200);
+        // Un administrateur a tous les droits.
+        assert_eq!(ask(&s, None, "PUT", &path, body("CAM 95", false, 0)).await.0, 200);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

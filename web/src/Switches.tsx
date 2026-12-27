@@ -284,7 +284,7 @@ function SwitchView({
         {s.model && <span className="nw-tag nw-mono">{s.model}</span>}
         <span className="nw-muted nw-mono">{[s.os && `NX-OS ${s.os}`, s.host, uptime(s.uptime)].filter(Boolean).join(' · ')}</span>
         <span className="nw-sp" />
-        {me.rights.switches && s.reachable && (
+        {me.rights.view && s.reachable && (
           <button type="button" className="st-btn small" onClick={onConfig}>
             <FileText size={13} />
             {t('Configuration')}
@@ -507,7 +507,7 @@ function PortDialog({ sw, name, me, onClose, onChanged }: { sw: SwitchFull; name
       onClose={onClose}
       footer={
         <>
-          {me.rights.switches && (
+          {me.rights.ports && (
             <button type="button" className="st-btn" disabled={busy} onClick={() => void toggle()}>
               {p.adminUp ? t('Shut down the port') : t('Enable the port')}
             </button>

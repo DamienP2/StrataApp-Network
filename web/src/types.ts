@@ -10,7 +10,8 @@ export type NameSrc = 'lldp' | 'dns' | 'mdns' | 'netbios';
 
 export interface Me {
   user: { id: string; name: string; display: string; admin: boolean; lang: string; theme: string };
-  rights: { access: boolean; manage: boolean; switches: boolean };
+  /** Ce que la personne peut faire (`view` : lire la configuration d'un switch ; `switches` : leurs fiches). */
+  rights: Record<'access' | 'manage' | 'delete' | 'scan' | 'ranges' | 'export' | 'multicast' | 'convention' | 'view' | 'ports' | 'switches', boolean>;
   version: string;
   server: string;
   timezone: string | null;
@@ -389,8 +390,6 @@ export interface Mcast {
   pattern: string;
   /** Le Core répond (ses flux envoyés sont dans le plan). */
   fromCore: boolean;
-  /** Administrateur : le lien vers les réglages de la convention. */
-  admin: boolean;
   problems: Problem[];
   deviations: Deviation[];
   total: number;

@@ -499,6 +499,14 @@ async fn me(State(s): State<Arc<App>>, headers: HeaderMap, me: User) -> Json<Val
     let rights = json!({
         "access": s.access(&me),
         "manage": me.can("network.manage"),
+        "delete": me.can("network.delete"),
+        "scan": me.can("network.scan"),
+        "ranges": me.can("network.ranges"),
+        "export": me.can("network.export"),
+        "multicast": me.can("network.multicast"),
+        "convention": me.can("network.convention"),
+        "view": me.can("network.switches.view"),
+        "ports": me.can("network.ports"),
         "switches": me.can("network.switches"),
     });
     let s2 = s.clone();
@@ -689,7 +697,7 @@ async fn main() {
 mod tests {
     use super::*;
 
-    fn app(dir: &std::path::Path) -> App {
+    pub fn app(dir: &std::path::Path) -> App {
         let w = Arc::new(demo::World::new());
         App {
             data_dir: dir.to_path_buf(),

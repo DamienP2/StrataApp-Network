@@ -585,7 +585,7 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
     <section className="nw-page">
       <div className="nw-bar">
         <div className="nw-sp" />
-        {manage && pickedRows.length > 0 && (
+        {me.rights.delete && pickedRows.length > 0 && (
           <button
             type="button"
             className="st-btn"
@@ -601,7 +601,7 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
           </button>
         )}
         {data && data.scanned > 0 && <span className="nw-muted">{clock(data.scanned)}</span>}
-        {data && data.dhcp > 0 && (
+        {me.rights.export && data && data.dhcp > 0 && (
           <button
             type="button"
             className="st-btn"
@@ -617,19 +617,21 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
             DHCP
           </button>
         )}
+        {me.rights.ranges && (
+          <button type="button" className="st-btn" onClick={() => setRangesOpen(true)}>
+            {t('Ranges')}
+          </button>
+        )}
         {manage && (
-          <>
-            <button type="button" className="st-btn" onClick={() => setRangesOpen(true)}>
-              {t('Ranges')}
-            </button>
-            <button type="button" className="st-btn" onClick={() => newDevice()}>
-              + {t('Device')}
-            </button>
-            <button type="button" className="st-btn primary" disabled={data?.scanning} onClick={() => void scan()}>
-              <RefreshCw size={15} className={data?.scanning ? 'nw-spin' : ''} />
-              {t('Scan')}
-            </button>
-          </>
+          <button type="button" className="st-btn" onClick={() => newDevice()}>
+            + {t('Device')}
+          </button>
+        )}
+        {me.rights.scan && (
+          <button type="button" className="st-btn primary" disabled={data?.scanning} onClick={() => void scan()}>
+            <RefreshCw size={15} className={data?.scanning ? 'nw-spin' : ''} />
+            {t('Scan')}
+          </button>
         )}
       </div>
       <div className="nw-scroll">
@@ -647,7 +649,7 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
                 <tr>
                   <th className="nw-lead" rowSpan={2}>
                     <span className="nw-st">
-                      {manage && rows.length > 0 && <Tick on={allPicked} part={!allPicked && pickedRows.length > 0} onChange={pickAll} title={t('All')} />}
+                      {me.rights.delete && rows.length > 0 && <Tick on={allPicked} part={!allPicked && pickedRows.length > 0} onChange={pickAll} title={t('All')} />}
                       {filtered && (
                         <button type="button" className="nw-reset" title={t('No filter')} aria-label={t('No filter')} onClick={() => setFilt({})}>
                           <FilterX size={12} />
@@ -787,7 +789,7 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
                     >
                       <td className="nw-lead">
                         <span className="nw-st">
-                          {manage && (
+                          {me.rights.delete && (
                             <Tick
                               on={picked.has(d.id)}
                               onChange={(on) => {
@@ -856,6 +858,8 @@ export function Devices({ me, focus }: { me: Me; focus?: string }) {
           all={devices}
           ranges={ordered}
           readOnly={!manage}
+          canDelete={me.rights.delete}
+          canId={me.rights.multicast}
           onClose={() => setOpen(null)}
           onDone={() => {
             setOpen(null);
@@ -905,6 +909,8 @@ function DeviceDialog({
   all,
   ranges,
   readOnly,
+  canDelete,
+  canId,
   onClose,
   onDone,
 }: {
@@ -916,6 +922,9 @@ function DeviceDialog({
   /** Les plages, dans l'ordre des colonnes. */
   ranges: IpRange[];
   readOnly: boolean;
+  canDelete: boolean;
+  /** Changer son ID 2110 : son émetteur, dans le plan multicast. */
+  canId: boolean;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -1008,7 +1017,7 @@ function DeviceDialog({
       footer={
         <>
           {web && <WebLink p={web} label={t('Web page')} />}
-          {d && !readOnly && (
+          {d && canDelete && (
             <button type="button" className="st-btn" onClick={() => void remove()}>
               {t('Remove')}
             </button>
@@ -1046,16 +1055,16 @@ function DeviceDialog({
               value={st ? '1' : '0'}
               options={[
                 { value: '1', label: t('Yes') },
-                { value: '0', label: t('No') },
+                { value: '0', label: t('No'), disabled: !canId && !!d?.st2110 && !!d.id2110 },
               ]}
               onChange={(v) => {
                 setSt(v === '1');
-                if (v === '1' && !id) setId(String(freeId || ''));
+                if (v === '1' && !id && canId) setId(String(freeId || ''));
               }}
             />
           </Field>
           <Field label={t('ID 2110')} className={st ? '' : 'nw-hidden'}>
-            <input className="nw-mono" value={id} inputMode="numeric" onChange={(e) => setId(e.target.value.replace(/\D/g, ''))} />
+            <input className="nw-mono" value={id} disabled={!canId} inputMode="numeric" onChange={(e) => setId(e.target.value.replace(/\D/g, ''))} />
           </Field>
         </div>
         <Field label={t('Addresses')} group>

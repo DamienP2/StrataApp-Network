@@ -102,7 +102,7 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   vient de `show running-config interface …` lue à l'ouverture, l'état de la dernière relève ; ce
   qui manque n'est pas montré. Onglet « VLAN » : n°, nom, état (s'il n'est pas actif), ports non
   tagués (accès d'après `show interface status`, VLAN natif d'un trunk) et tagués (trunk, VLAN
-  permis), en plages (`Eth1/1-48`). « Configuration » (droit `network.switches`) : la
+  permis), en plages (`Eth1/1-48`). « Configuration » (droit `network.switches.view`) : la
   `show running-config` lue à l'ouverture, en lecture seule, rangée par sections (Général,
   Fonctions, Accès, PTP, VLAN, Routage, Interfaces) avec recherche ; mots de passe, clés,
   empreintes et communautés SNMP masqués (`******`) par le serveur. Un switch média (réseau A ou
@@ -128,7 +128,7 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   entrée et classe DSCP 46, pas de storm-control multicast, charge des liens (80 %, 95 %),
   erreurs récentes, MTU jumbo entre switchs, aucun lien vers l'autre réseau (ST 2022-7). D'après
   l'état relevé et la `show running-config` (lue à l'ouverture, avec le droit
-  `network.switches` ; sans lui, l'état seul) ; rien n'est modifié. L'infobulle et la fiche d'un
+  `network.switches.view` ; sans lui, l'état seul) ; rien n'est modifié. L'infobulle et la fiche d'un
   port y ajoutent l'état PTP, les groupes, la charge, le MTU, les erreurs et le réseau. Sources :
   Cisco « Precision Time Protocol for Timing in IP Fabric for Media », Cisco IP Fabric for Media
   Design Guide, AES67, SMPTE ST 2059-2 et ST 2022-7.
@@ -165,8 +165,9 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
   encore vu sur le réseau (nom, type, IP s'il en a une, ID). Les colonnes ont une largeur fixe
   (un texte trop long : « … », en entier en infobulle). Un émetteur se modifie (nom, ID ; un ID
   changé recalcule ses adresses, après confirmation) ou se retire du plan (ses ID sont libérés,
-  l'équipement reste). Le motif de la convention est montré, avec (administrateurs) une roue
-  vers ses réglages dans le Core (`/reglages/applis/network/convention`). L'émetteur du Core (l'équipement du
+  l'équipement reste). Le motif de la convention est montré, avec (droit `network.convention`) une
+  roue vers ses réglages dans le Core (`/reglages/applis/network/convention`) ; qui n'est pas
+  administrateur ouvre la même page seule (`/?p=cv&embed=1`). L'émetteur du Core (l'équipement du
   serveur, l'ID `core`) montre les flux envoyés du Core tels que le Core les envoie, en lecture
   seule (ni « + Flux », ni menu, ni saisie ; un cadenas et « Core ↗ » vers sa page ; une adresse
   saisie à la main dans le Core porte un crayon gris et compte dans le plan) ; il n'est pas
@@ -181,7 +182,7 @@ d'adressage multicast ST 2110. Plugin du Core (port 8110), ouvert depuis Strata 
 
 Tenue par Network (Core 0.5.148 ou plus), que le Core suit pour ses flux envoyés. Elle se règle
 dans les réglages de Network, dans le Core (*Réglages › Network › Convention multicast*,
-administrateurs) : `settings = "/strata/settings"` donne une section `page` qui montre
+administrateurs ; sinon la même page seule, avec le droit `network.convention`) : `settings = "/strata/settings"` donne une section `page` qui montre
 `/?p=cv&embed=1` en cadre. Préfixe, plage des ID des équipements, ID du Core, E par essence, R
 par réseau, port par norme, l'aperçu d'un flux d'un émetteur ; les mêmes contrôles que le Core
 (préfixe 224 à 239, E de 1 à 9 et distincts, R de 0 à 9 et distincts, ports pairs, distincts, de
@@ -237,8 +238,23 @@ switch est retenue à la première connexion et vérifiée ensuite. Droit `netwo
 
 ## Droits
 
-`network.access` (voir), `network.manage` (équipements, plan, scan), `network.switches` (switchs,
-identifiants, configuration, couper un port).
+Chaque route demande `network.access` (voir) et le droit de son geste ; un administrateur les a tous.
+
+| Droit | Geste |
+|---|---|
+| `network.manage` | ajouter et modifier un équipement |
+| `network.delete` | retirer des équipements (avec leurs flux, s'ils en ont) |
+| `network.scan` | lancer un scan |
+| `network.ranges` | ajouter, changer, retirer une plage |
+| `network.export` | l'export CSV du plan, les réservations DHCP |
+| `network.multicast` | les émetteurs, leurs flux et leurs adresses, corriger un écart |
+| `network.convention` | lire et changer la convention multicast |
+| `network.switches.view` | la `show running-config` d'un switch |
+| `network.ports` | activer ou couper un port |
+| `network.switches` | ajouter, modifier, tester, retirer un switch et ses identifiants |
+
+Donner, changer ou retirer l'ID 2110 d'un équipement (il devient, change ou cesse d'être un
+émetteur du plan) demande aussi `network.multicast`.
 
 ## Développement
 

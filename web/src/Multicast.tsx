@@ -85,7 +85,7 @@ export function Multicast({ me }: { me: Me }) {
           <div className="nw-listh">
             <b>{t('EMITTERS')}</b>
             <span className="nw-sp" />
-            {me.rights.manage && (
+            {me.rights.multicast && (
               <button type="button" className="st-btn small" onClick={() => setAdding(true)}>
                 + {t('Device')}
               </button>
@@ -96,7 +96,7 @@ export function Multicast({ me }: { me: Me }) {
               key={x.device}
               className={`nw-eqi ${e?.device === x.device ? 'on' : ''}`}
               onClick={() => setSel(x.device)}
-              onContextMenu={me.rights.manage && !x.core ? (ev) => openContextMenu(ev, menu(x)) : undefined}
+              onContextMenu={me.rights.multicast && !x.core ? (ev) => openContextMenu(ev, menu(x)) : undefined}
             >
               <span className="id">{reservedText(x).replace('–', '-')}</span>
               <b title={x.name}>
@@ -110,7 +110,7 @@ export function Multicast({ me }: { me: Me }) {
         <div className="nw-col">
           <div className="nw-right">
             {tab === 'x' ? (
-              <Gaps devs={devs} manage={me.rights.manage} onFix={(fixes) => void call('POST', '/api/multicast/fix', { fixes })} />
+              <Gaps devs={devs} manage={me.rights.multicast} onFix={(fixes) => void call('POST', '/api/multicast/fix', { fixes })} />
             ) : !e ? (
               data && <Empty icon={Radio} text={t('No emitter')} />
             ) : (
@@ -118,7 +118,9 @@ export function Multicast({ me }: { me: Me }) {
                 e={e}
                 data={data!}
                 tab={tab}
-                manage={editable(e, me.rights.manage)}
+                rights={me.rights}
+                admin={me.user.admin}
+                manage={editable(e, me.rights.multicast)}
                 core={me.cockpit ?? ''}
                 onFlow={() => setFlow(true)}
                 onMenu={(ev) => openContextMenu(ev, menu(e))}
@@ -206,6 +208,7 @@ export function Multicast({ me }: { me: Me }) {
       {adding && data && (
         <EmitterDialog
           data={data}
+          canNew={me.rights.manage}
           onClose={() => setAdding(false)}
           onDone={(id) => {
             setAdding(false);
@@ -329,6 +332,8 @@ function Plan({
   e,
   data,
   tab,
+  rights,
+  admin,
   manage,
   core,
   onFlow,
@@ -342,6 +347,8 @@ function Plan({
   e: Emitter;
   data: Mcast;
   tab: Exclude<Tab, 'x'>;
+  rights: Me['rights'];
+  admin: boolean;
   manage: boolean;
   /** L'adresse du Core (sa page de convention). */
   core: string;
@@ -388,9 +395,11 @@ function Plan({
         )}
         <span className="nw-muted">{t('{n} flows', { n: e.flows.length })}</span>
         <span className="nw-sp" />
-        <button type="button" className="st-btn small" onClick={() => download('/api/multicast/plan.csv')}>
-          {t('Export CSV')}
-        </button>
+        {rights.export && (
+          <button type="button" className="st-btn small" onClick={() => download('/api/multicast/plan.csv')}>
+            {t('Export CSV')}
+          </button>
+        )}
         {hands && (
           <button type="button" className="st-btn small" onClick={() => onConvention(null)}>
             <RotateCcw size={13} />
@@ -425,8 +434,9 @@ function Plan({
         <span className="nw-muted">{`${t('{n} flows', { n: data.total })} · ${tn(data.emitters.length, '{n} emitter', '{n} emitters')}`}</span>
         <span className="nw-sp" />
         <span className="nw-mono nw-muted">{data.pattern || pattern(data.convention)}</span>
-        {data.admin && (
-          <a className="nw-corelink" href={`${core}/reglages/applis/network/convention`} target="_blank" rel="noopener noreferrer" title={t('Multicast convention')}>
+        {/* Les réglages du Core sont aux administrateurs : les autres ouvrent la même page, seule. */}
+        {rights.convention && (
+          <a className="nw-corelink" href={admin ? `${core}/reglages/applis/network/convention` : '/?p=cv&embed=1'} target="_blank" rel="noopener noreferrer" title={t('Multicast convention')}>
             <Settings size={13} />
           </a>
         )}
@@ -879,9 +889,9 @@ function Gaps({ devs, manage, onFix }: { devs: Deviation[]; manage: boolean; onF
 }
 
 /** Un émetteur : un équipement vu (marqué ST 2110, sans ID), ou un nouveau, pas encore vu sur le
- * réseau (son nom, son type, son IP s'il en a une). */
-function EmitterDialog({ data, onClose, onDone }: { data: Mcast; onClose: () => void; onDone: (device: string) => void }) {
-  const [fresh, setFresh] = useState(data.candidates.length === 0);
+ * réseau (son nom, son type, son IP s'il en a une) ; `canNew` : le droit d'ajouter l'équipement. */
+function EmitterDialog({ data, canNew, onClose, onDone }: { data: Mcast; canNew: boolean; onClose: () => void; onDone: (device: string) => void }) {
+  const [fresh, setFresh] = useState(canNew && data.candidates.length === 0);
   const [device, setDevice] = useState(data.candidates[0]?.id ?? '');
   const [id, setId] = useState(String(data.freeId || ''));
   const [name, setName] = useState('');
@@ -927,7 +937,7 @@ function EmitterDialog({ data, onClose, onDone }: { data: Mcast; onClose: () => 
         value={fresh ? 'new' : 'seen'}
         options={[
           { value: 'seen', label: t('Seen on the network') },
-          { value: 'new', label: t('New device') },
+          ...(canNew ? [{ value: 'new', label: t('New device') }] : []),
         ]}
         onChange={(v) => setFresh(v === 'new')}
       />

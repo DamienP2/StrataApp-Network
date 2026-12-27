@@ -8,7 +8,7 @@ convention = "/strata/convention"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.148, <1"
+core = ">=0.5.222, <1"
 
 [run]
 command = "bin/strata-network"
@@ -56,16 +56,63 @@ http = "GET /multicast"
 
 [[rights]]
 id = "network.access"
-group = "Network"
 name = "Accès"
 default = true
 
 [[rights]]
 id = "network.manage"
-group = "Network"
-name = "Gérer les équipements et le plan"
+group = "Équipements"
+name = "Ajouter et modifier"
+
+[[rights]]
+id = "network.delete"
+group = "Équipements"
+name = "Supprimer"
+was = ["network.manage"]
+
+[[rights]]
+id = "network.scan"
+group = "Équipements"
+name = "Lancer une découverte du réseau"
+was = ["network.manage"]
+
+[[rights]]
+id = "network.ranges"
+group = "Équipements"
+name = "Gérer les plages d'adresses"
+was = ["network.manage"]
+
+[[rights]]
+id = "network.export"
+group = "Équipements"
+name = "Exporter le plan et le DHCP"
+default = true
+was = ["*"]
+
+[[rights]]
+id = "network.multicast"
+group = "Multicast"
+name = "Modifier les émetteurs et les flux"
+was = ["network.manage"]
+
+[[rights]]
+id = "network.convention"
+group = "Multicast"
+name = "Changer la convention d'adresses"
+
+[[rights]]
+id = "network.switches.view"
+group = "Switchs"
+name = "Voir la configuration"
+was = ["network.switches"]
+
+[[rights]]
+id = "network.ports"
+group = "Switchs"
+name = "Activer et couper un port"
+was = ["network.switches"]
 
 [[rights]]
 id = "network.switches"
-group = "Network"
-name = "Gérer les switchs et leurs identifiants"
+group = "Switchs"
+name = "Ajouter des switchs et leurs identifiants"
